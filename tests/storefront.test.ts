@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Cart, Payment, PaymentMethod, ProductDetail } from "@ecom/sdk/types";
 import { errorCopy, messagesFor } from "@/i18n";
+import { forwardedAddress } from "@/lib/api/client";
 import { sign, verify } from "@/lib/api/cookies";
 import { addressErrors, cartValues, serverFieldErrors, unsavedSections, type AddressForm } from "@/lib/checkout/input";
 import { offlineMethod, openRequirements, paymentState, sectionFor } from "@/lib/checkout/requirements";
@@ -41,6 +42,21 @@ describe("cookies and config", () => {
     const env = { ECOM_API_URL: "http://k", ECOM_PUBLISHABLE_KEY: "pk", ECOM_COOKIE_SECRET: secret };
     expect(parseConfig(env).imageOrigins).toEqual(["http://k"]);
     expect(parseConfig({ ...env, ECOM_IMAGE_ORIGIN: "https://img.test/files" }).imageOrigins).toEqual(["http://k", "https://img.test"]);
+  });
+
+  it("reads the buyer address only from trusted proxy hops", () => {
+    const env = { ECOM_API_URL: "http://k", ECOM_PUBLISHABLE_KEY: "pk", ECOM_COOKIE_SECRET: secret };
+    expect(parseConfig(env).trustedProxyHops).toBe(0);
+    expect(parseConfig({ ...env, ECOM_TRUSTED_PROXY_HOPS: "2" }).trustedProxyHops).toBe(2);
+    expect(() => parseConfig({ ...env, ECOM_TRUSTED_PROXY_HOPS: "-1" })).toThrow(/ECOM_TRUSTED_PROXY_HOPS/);
+    const chain = "198.51.100.1, 203.0.113.7, 10.0.0.2";
+    expect(forwardedAddress(chain, 0)).toBeUndefined();
+    expect(forwardedAddress(chain, 2)).toBe("203.0.113.7");
+    expect(forwardedAddress(chain, 4)).toBeUndefined();
+    expect(forwardedAddress("2001:db8::1", 1)).toBe("2001:db8::1");
+    expect(forwardedAddress("fe80::1%eth0", 1)).toBeUndefined();
+    expect(forwardedAddress("unknown", 1)).toBeUndefined();
+    expect(forwardedAddress(null, 1)).toBeUndefined();
   });
 
   it("never sends the cart token to the client", () => {

@@ -7,6 +7,8 @@ export interface StoreClientOptions {
   baseUrl: string;
   apiKey: string;
   fetch?: typeof fetch;
+  /** Resolves the shopper's address for each call, so one shared client can serve every request. */
+  buyerIp?: () => Promise<string | undefined>;
 }
 
 /** Credentials and scope for calls about one guest cart. */
@@ -50,11 +52,13 @@ export class StoreClient {
   readonly #base: string;
   readonly #apiKey: string;
   readonly #fetch: typeof fetch;
+  readonly #buyerIp: StoreClientOptions["buyerIp"];
 
   constructor(options: StoreClientOptions) {
     this.#base = `${options.baseUrl.replace(/\/+$/, "")}/api/v1/store`;
     this.#apiKey = options.apiKey;
     this.#fetch = options.fetch ?? fetch;
+    this.#buyerIp = options.buyerIp;
   }
 
   async request<R>(method: Method, path: string, call: Call = {}): Promise<R> {
@@ -64,6 +68,8 @@ export class StoreClient {
       if (value) url.searchParams.set(key, value);
     }
     const headers: Record<string, string> = { accept: "application/json", "x-ecom-api-key": this.#apiKey };
+    const buyerIp = await this.#buyerIp?.();
+    if (buyerIp) headers["x-ecom-buyer-ip"] = buyerIp;
     if (call.token) headers["x-ecom-cart-token"] = call.token;
     if (!read) headers["idempotency-key"] = call.idempotencyKey ?? crypto.randomUUID();
     if (call.body !== undefined) headers["content-type"] = "application/json";
@@ -129,13 +135,19 @@ export class StoreClient {
   /** Permalink separators are percent-encoded into one path segment. */
   getCategory = (idOrPermalink: string) => this.request<T.Category>("GET", `/categories/${seg(idOrPermalink)}`);
 
-  listDeliveryMethods = () => this.request<T.List<T.DeliveryMethod>>("GET", "/delivery_methods");
+  listDeliveryMethods = (fulfillmentType?: T.FulfillmentType) =>
+    this.request<T.List<T.DeliveryMethod>>("GET", "/delivery_methods", {
+      query: { "filter[fulfillment_type][eq]": fulfillmentType },
+    });
 
   createCart = (idempotencyKey?: string) => this.request<T.CreatedCart>("POST", "/carts", { body: {}, idempotencyKey });
 
   getCart = (auth: CartAuth) => this.#cart<T.Cart>("GET", auth);
 
   updateCart = (auth: CartAuth, patch: T.CartUpdate) => this.#cart<T.Cart>("PATCH", auth, "", patch);
+
+  selectDeliveryRate = (auth: CartAuth, fulfillmentId: string, rateId: string) =>
+    this.#cart<T.Cart>("PATCH", auth, `/fulfillments/${seg(fulfillmentId)}`, { selected_delivery_rate_id: rateId });
 
   addItem = (auth: CartAuth, variantId: string, quantity: number) =>
     this.#cart<T.Cart>("POST", auth, "/items", { variant_id: variantId, quantity });
