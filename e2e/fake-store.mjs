@@ -357,7 +357,8 @@ createServer(async (req, res) => {
 
   const buyer = req.headers["x-ecom-buyer-ip"];
   if (buyer !== undefined && !isIP(buyer.trim())) return send(400, { error: { code: "invalid_buyer_ip", message: "", details: {}, fields: {} } });
-  if (buyer === undefined && Number(process.env.ECOM_TRUSTED_PROXY_HOPS) > 0) {
+  // The storefront runs with buyer address forwarding on.
+  if (buyer === undefined) {
     return send(400, { error: { code: "missing_buyer_ip", message: "", details: {}, fields: {} } });
   }
 
