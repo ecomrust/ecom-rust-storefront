@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { StoreApiError, type Cart, type Order } from "@ecom/sdk";
+import { StoreApiError, type Cart, type Order, type PaymentSession } from "@ecom/sdk";
 import { defaultRegion, prefix } from "@/i18n/routing";
 import { storeClient } from "@/lib/api/client";
 import { readCart, readPayment, readPlaced, recordPlaced, writePayment, type CartCookie } from "@/lib/api/cookies";
@@ -236,6 +236,81 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
     }
 
     return done(await completeOnce(cookie, submissionKey, expectedTotal));
+  });
+}
+
+const confirmation = z.strictObject({
+  cartId: id,
+  sessionId: id,
+  clientData: z.record(z.string().max(100), z.string().max(2048)).refine((data) => Object.keys(data).length <= 20),
+  /** Set by Check payment again, so the kernel does not replay an earlier answer. */
+  retryKey: id.optional(),
+});
+
+export type Confirmation =
+  | { state: "placed"; orderId: string }
+  | { state: "failed"; code: string }
+  | { state: "processing" | "unknown" | "missing" };
+
+const codeOf = (error: unknown) => (error instanceof StoreApiError ? error.code : "");
+
+export async function confirmPayment(input: z.input<typeof confirmation>): Promise<ActionResult<Confirmation>> {
+  return run(async (): Promise<ActionResult<Confirmation>> => {
+    const parsed = confirmation.safeParse(input);
+    if (!parsed.success) return fail("validation_error");
+    const { cartId, sessionId, clientData, retryKey } = parsed.data;
+    const result = (data: Confirmation): ActionResult<Confirmation> => ({ ok: true, data });
+
+    const placed = (await readPlaced()).find((entry) => entry.cart_id === cartId);
+    if (placed) return result({ state: "placed", orderId: placed.id });
+    const cookie = await ownCart(cartId);
+    if (!cookie) return fail("cart_mismatch");
+    const api = storeClient();
+    const cart = await api.getCart(cookie);
+    if (cart.completed_at && cart.order_id) return result({ state: "placed", orderId: await record(cookie, cart.order_id) });
+    if (paymentState(cart.payments) === "unknown") return result({ state: "unknown" });
+
+    const stored = await readPayment();
+    const key = retryKey ?? (stored?.cart_id === cartId && stored.session_id === sessionId ? stored.key : sessionId);
+    let session: PaymentSession;
+    try {
+      // Each check asks the provider anew; a replayed answer would hide a later settlement.
+      session = await api.completePaymentSession({ ...cookie, idempotencyKey: `${crypto.randomUUID()}:confirm` }, sessionId, clientData);
+    } catch (error) {
+      const code = codeOf(error);
+      if (code === "provider_outcome_unknown") return result({ state: "unknown" });
+      if (code === "not_found") return result({ state: "missing" });
+      if (code !== "session_not_open") throw error;
+      session = await api.getPaymentSession(cookie, sessionId);
+      if (session.status === "pending" || session.status === "processing") return result({ state: "failed", code });
+    }
+
+    if (session.payment?.outcome_unknown) return result({ state: "unknown" });
+    switch (session.status) {
+      case "processing":
+        return result({ state: "processing" });
+      case "pending":
+        // Stripe leaves a session open when the shopper cancels on its page.
+        return result({ state: "failed", code: "canceled" });
+      case "canceled":
+        return result({ state: "failed", code: session.order_id || session.payment ? "returned" : "canceled" });
+      case "completed":
+        break;
+      default:
+        return result({ state: "failed", code: ["failed", "expired"].includes(session.status) ? session.status : "failed" });
+    }
+
+    try {
+      const orderId = await completeOnce(cookie, key, session.amount);
+      return result({ state: "placed", orderId });
+    } catch (error) {
+      if (codeOf(error) === "provider_outcome_unknown") return result({ state: "unknown" });
+      const now = await api.getCart(cookie);
+      if (now.completed_at && now.order_id) return result({ state: "placed", orderId: await record(cookie, now.order_id) });
+      if (paymentState(now.payments) === "unknown") return result({ state: "unknown" });
+      if ((await api.getPaymentSession(cookie, sessionId)).status !== "completed") return result({ state: "failed", code: "returned" });
+      throw error;
+    }
   });
 }
 

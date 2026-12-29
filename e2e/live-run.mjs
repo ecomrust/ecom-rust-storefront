@@ -26,6 +26,7 @@ const freePort = () =>
 const dir = mkdtempSync(join(tmpdir(), "ecom-storefront-e2e-"));
 const port = await freePort();
 const origin = `http://127.0.0.1:${port}`;
+const appPort = process.env.E2E_PORT || String(await freePort());
 const database = `sqlite://${dir}/ecom.sqlite?mode=rwc`;
 const env = {
   ...process.env,
@@ -104,6 +105,9 @@ async function seed(setup_token) {
   const staff = { ...bearer, "x-ecom-store-id": me.stores[0].id };
   const admin = (method, path, body) => api(method, `/admin${path}`, staff, body);
 
+  const { lock_version } = await admin("GET", "/store");
+  await admin("PATCH", "/store", { storefront_url: `http://localhost:${appPort}`, lock_version });
+
   const category = await admin("POST", "/categories", { name: "Apparel" });
   const product = await admin("POST", "/products", {
     name: "Linen Shirt",
@@ -171,7 +175,7 @@ try {
       ...process.env,
       E2E_LIVE: "1",
       E2E_DELIVERY_FIXTURE: "1",
-      E2E_PORT: process.env.E2E_PORT || String(await freePort()),
+      E2E_PORT: appPort,
       ECOM_API_URL: origin,
       ECOM_PUBLISHABLE_KEY: key,
       ECOM_IMAGE_ORIGIN: "",

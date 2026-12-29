@@ -150,3 +150,13 @@ export async function applyCode(page: Page, code: string) {
 }
 
 export { expect };
+
+/** Fills checkout and opens the hosted payment page. */
+export async function openPayment(page: Page) {
+  await fillAddress(page);
+  await deliverySection(page).getByRole("radio").first().check();
+  await page.getByRole("radio", { name: /^Card/ }).check();
+  await page.getByRole("button", { name: "Continue to payment" }).click();
+  await expect(page.getByRole("heading", { name: "Mock checkout" })).toBeVisible({ timeout: 30_000 });
+  return page.url();
+}

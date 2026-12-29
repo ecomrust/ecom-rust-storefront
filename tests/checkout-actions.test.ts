@@ -16,7 +16,7 @@ vi.mock("@/lib/api/cookies", () => ({
   writePayment: async (entry: unknown) => void (state.payment = entry),
 }));
 
-const { applyDiscountCode, cancelOrder, placeOrder, reloadCheckout, removeDiscountCode, saveCheckout, saveDelivery } = await import("@/lib/actions/checkout");
+const { applyDiscountCode, cancelOrder, confirmPayment, placeOrder, reloadCheckout, removeDiscountCode, saveCheckout, saveDelivery } = await import("@/lib/actions/checkout");
 const { cartMayDiffer } = await import("@/lib/checkout/codes");
 const { revalidatePath } = await import("next/cache");
 
@@ -161,6 +161,61 @@ describe("hosted payment", () => {
     api.completePaymentSession.mockResolvedValueOnce(session({ status: "processing" }));
     expect(await placeOrder(input)).toEqual({ ok: true, data: { redirectUrl: `/us/en/confirm-payment/${cartId}` } });
     expect(api.createPaymentSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("confirmPayment", () => {
+  const back = { cartId, sessionId, clientData: { status: "ok" } };
+  const paid = () => {
+    const api = hostedApi();
+    state.payment = { cart_id: cartId, session_id: sessionId, key: submissionKey };
+    api.completePaymentSession.mockResolvedValue(session({ status: "completed" }));
+    return api;
+  };
+
+  it("completes the cart with the key the session was opened with", async () => {
+    const api = paid();
+    expect(await confirmPayment(back)).toEqual({ ok: true, data: { state: "placed", orderId } });
+    expect(api.completePaymentSession).toHaveBeenCalledWith(expect.anything(), sessionId, { status: "ok" });
+    expect(api.completeCart).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: `${submissionKey}:complete:0` }), "10.00");
+    expect(await confirmPayment(back)).toEqual({ ok: true, data: { state: "placed", orderId } });
+    expect(api.completeCart).toHaveBeenCalledOnce();
+  });
+
+  it("uses a fresh key when the shopper checks again", async () => {
+    const api = paid();
+    await confirmPayment({ ...back, retryKey: id(7) });
+    expect(api.completeCart.mock.calls[0][0].idempotencyKey).toBe(`${id(7)}:complete:0`);
+  });
+
+  it.each([
+    ["pending", { state: "failed", code: "canceled" }],
+    ["canceled", { state: "failed", code: "canceled" }],
+    ["expired", { state: "failed", code: "expired" }],
+    ["processing", { state: "processing" }],
+  ])("reports a %s session", async (status, data) => {
+    const api = paid();
+    api.completePaymentSession.mockResolvedValue(session({ status }));
+    expect(await confirmPayment(back)).toEqual({ ok: true, data });
+    expect(api.completeCart).not.toHaveBeenCalled();
+  });
+
+  it("reads a session that is no longer open", async () => {
+    const api = paid();
+    api.completePaymentSession.mockRejectedValue(new StoreApiError(409, "session_not_open", ""));
+    api.getPaymentSession.mockResolvedValue(session({ status: "canceled" }));
+    expect(await confirmPayment(back)).toEqual({ ok: true, data: { state: "failed", code: "canceled" } });
+    api.getPaymentSession.mockResolvedValue(session({ status: "pending" }));
+    expect(await confirmPayment(back)).toEqual({ ok: true, data: { state: "failed", code: "session_not_open" } });
+  });
+
+  it("reports a returned payment and an unknown outcome", async () => {
+    const api = paid();
+    api.completeCart.mockRejectedValueOnce(new StoreApiError(422, "out_of_stock", ""));
+    api.getPaymentSession.mockResolvedValue(session({ status: "canceled" }));
+    expect(await confirmPayment(back)).toEqual({ ok: true, data: { state: "failed", code: "returned" } });
+    api.completeCart.mockRejectedValueOnce(new StoreApiError(409, "provider_outcome_unknown", ""));
+    expect(await confirmPayment(back)).toEqual({ ok: true, data: { state: "unknown" } });
   });
 });
 
