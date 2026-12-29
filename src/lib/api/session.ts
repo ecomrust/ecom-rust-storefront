@@ -2,7 +2,7 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { StoreApiError, type Session, type StoreClient } from "@ecom/sdk";
-import { clearedSession, readAccess, readRefresh, sessionCookies, writeCookies, type AccessCookie, type CookieWrite } from "./cookies";
+import { clearedSession, readAccess, readRefresh, sessionCookies, writeCookies, type AccessCookie, type CartCookie, type CookieWrite } from "./cookies";
 
 // The proxy and the app load separate copies of this module, so the shared state lives on the process.
 const scope = globalThis as {
@@ -67,4 +67,11 @@ export async function renewedAccess(api: () => StoreClient, rejected: string): P
   if (access && access.token !== rejected) return access.token;
   const refresh = await readRefresh();
   return refresh ? refreshHere(api(), refresh) : undefined;
+}
+
+/** Gives the cart to the signed-in customer under the account's email. */
+export async function attachCart(api: StoreClient, cart: CartCookie, email?: string) {
+  const attached = await api.associateCart(cart);
+  const owner = email?.trim().toLowerCase() ?? (await api.getCustomer()).email;
+  if (attached.email !== owner) await api.updateCart(cart, { email: owner });
 }

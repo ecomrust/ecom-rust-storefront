@@ -15,7 +15,9 @@ export async function proxy(request: NextRequest) {
     const prefixed = /^[a-z]{2}$/i.test(segments[0] ?? "") && /^[a-z]{2}(-[a-z]{2})?$/i.test(segments[1] ?? "");
     const rest = (prefixed ? segments.slice(2) : segments).join("/");
     url.pathname = rest ? `${base}/${rest}` : base;
-    return NextResponse.redirect(url);
+    const redirect = NextResponse.redirect(url);
+    if (rest === "account/reset-password") redirect.headers.set("Referrer-Policy", "no-referrer");
+    return redirect;
   }
   let writes: CookieWrite[] = [];
   const refresh = cookieIn<string>(request.cookies, REFRESH);
@@ -34,6 +36,10 @@ export async function proxy(request: NextRequest) {
   headers.set("Content-Security-Policy", policy);
   const response = NextResponse.next({ request: { headers } });
   response.headers.set("Content-Security-Policy", policy);
+  if (pathname === `${base}/account/reset-password`) {
+    response.headers.set("Referrer-Policy", "no-referrer");
+    response.headers.set("X-Robots-Tag", "noindex, nofollow");
+  }
   for (const write of writes) response.cookies.set(write);
   return response;
 }

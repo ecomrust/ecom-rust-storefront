@@ -1,3 +1,5 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test as base, expect, type Locator, type Page } from "@playwright/test";
 
 export const live = process.env.E2E_LIVE === "1";
@@ -167,4 +169,67 @@ export async function openPayment(page: Page) {
   await page.getByRole("button", { name: "Continue to payment" }).click();
   await expect(page.getByRole("heading", { name: "Mock checkout" })).toBeVisible({ timeout: 30_000 });
   return page.url();
+}
+
+/** Whether account tests can run without creating customers on someone else's store. */
+export const accountFixture = !live || Boolean(process.env.E2E_MAIL_DIR);
+export const password = "correct horse battery";
+
+/** Gives this browser its own shopper address, so kernel rate limits apply per test. */
+export async function newCustomer(page: Page) {
+  const [a, b, c] = crypto.getRandomValues(new Uint8Array(3));
+  await page.setExtraHTTPHeaders({ "x-forwarded-for": `10.${a}.${b}.${c}` });
+  return `customer-${crypto.randomUUID()}@example.com`;
+}
+
+export async function registerCustomer(page: Page, email: string, path = `${shop}/account/register`) {
+  await page.goto(path);
+  await page.getByLabel("First name", { exact: true }).fill("Grace");
+  await page.getByLabel("Last name", { exact: true }).fill("Hopper");
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+}
+
+export async function signInCustomer(page: Page, email: string, secret = password) {
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(secret);
+  await page.getByRole("button", { name: "Sign in" }).click();
+}
+
+export async function signOutCustomer(page: Page) {
+  await page.goto(`${shop}/account`);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(new RegExp(`${shop}$`));
+}
+
+function mailedReset(email: string): string | undefined {
+  const dir = process.env.E2E_MAIL_DIR!;
+  if (!existsSync(dir)) return undefined;
+  for (const file of readdirSync(dir)) {
+    const mail = readFileSync(join(dir, file), "utf8");
+    if (!mail.includes(email)) continue;
+    for (const part of mail.split("Content-Transfer-Encoding: base64").slice(1)) {
+      const body = Buffer.from(part.trim().split(/\r?\n\r?\n/)[0], "base64").toString();
+      const link = body.match(/https?:\/\/\S+\/account\/reset-password\?token=[\w-]+/)?.[0];
+      if (link) return link;
+    }
+  }
+  return undefined;
+}
+
+/** The reset link emailed to `email`. */
+export async function resetLink(email: string): Promise<string> {
+  let link: string | undefined;
+  await expect.poll(async () => {
+    if (live) link = mailedReset(email);
+    else {
+      const response = await fetch(`${apiUrl}/_control`, { method: "POST", body: JSON.stringify({ resetToken: email }) });
+      const { token } = await response.json();
+      link = token ? `/account/reset-password?token=${token}` : undefined;
+    }
+    return link;
+  }, { timeout: 30_000 }).toBeTruthy();
+  return link!;
 }

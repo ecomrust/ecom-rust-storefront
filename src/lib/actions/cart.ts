@@ -4,8 +4,9 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { StoreApiError, type Cart } from "@ecom/sdk";
 import { storeClient } from "@/lib/api/client";
-import { readCart, recordPlaced, writeCart, type CartCookie } from "@/lib/api/cookies";
+import { readCart, readRefresh, recordPlaced, writeCart, type CartCookie } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
+import { attachCart } from "@/lib/api/session";
 import { isNotFound, toClientCart } from "@/lib/data/cart";
 import { UUID } from "@/lib/utils/ids";
 import type { ActionResult } from "@/types/action";
@@ -19,7 +20,14 @@ const done = (cart: Cart): ActionResult<Cart> => {
 };
 
 async function newCart(): Promise<CartCookie> {
-  const { id, token } = await storeClient().createCart();
+  const api = storeClient();
+  const { id, token } = await api.createCart();
+  // New carts start as guest carts.
+  if (await readRefresh()) {
+    await attachCart(api, { id, token }).catch((error) => {
+      if (!(error instanceof StoreApiError && error.status === 401)) throw error;
+    });
+  }
   await writeCart({ id, token });
   return { id, token };
 }
