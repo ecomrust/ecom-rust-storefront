@@ -22,6 +22,9 @@ export function OrderPlaced({ initial }: { initial: Order }) {
   const canceled = order.status === "canceled";
   const state = paymentState(order.payments);
   const placedAt = order.completed_at ?? order.created_at;
+  const paid = ["paid", "overcharged"].includes(order.payment_status);
+  const captured = order.payments.some((p) => p.status === "completed");
+  const cancellable = order.status === "placed" && !captured && order.fulfillment_status === "unfulfilled";
 
   async function confirm() {
     setPending(true);
@@ -40,7 +43,7 @@ export function OrderPlaced({ initial }: { initial: Order }) {
     <div className="mx-auto flex max-w-checkout flex-col gap-6">
       <header className="flex flex-col gap-2">
         <h1>{canceled ? t.order.canceled : t.order.placed}</h1>
-        <p className="text-muted">{canceled ? t.order.canceledBody : order.payments.length ? t.order.body : t.order.freeBody}</p>
+        <p className="text-muted">{canceled ? t.order.canceledBody : paid ? t.order.paidBody : order.payments.length && !captured ? t.order.body : t.order.freeBody}</p>
       </header>
       {state && <Banner>{state === "unknown" ? t.errors.provider_outcome_unknown : t.errors.processing}</Banner>}
       <Card className="flex flex-col gap-4">
@@ -71,7 +74,7 @@ export function OrderPlaced({ initial }: { initial: Order }) {
           <ul className="flex flex-col gap-2">
             {order.payments.map((payment) => (
               <li key={payment.id} className="flex flex-wrap items-center justify-between gap-2">
-                <span className="flex flex-wrap items-center gap-2">
+                <span className="flex min-w-0 flex-wrap items-center gap-2 wrap-anywhere">
                   {payment.payment_method.name}
                   <Badge>{payment.outcome_unknown ? "outcome_unknown" : payment.status}</Badge>
                 </span>
@@ -83,7 +86,7 @@ export function OrderPlaced({ initial }: { initial: Order }) {
       )}
       <div className="flex flex-col gap-2 sm:flex-row sm:justify-between">
         <ButtonLink href={`${base}/products`}>{t.order.continue}</ButtonLink>
-        {order.status === "placed" && (
+        {cancellable && (
           <Button variant="destructive" onClick={() => setConfirming(true)}>
             {t.order.cancel}
           </Button>

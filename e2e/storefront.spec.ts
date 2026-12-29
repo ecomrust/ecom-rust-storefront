@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyCode, expectTotalsAddUp, addFirstProduct, apiKey, apiUrl, cartToken, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, storeApi, test } from "./support";
+import { applyCode, expectTotalsAddUp, addFirstProduct, apiKey, apiUrl, cartToken, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, openPayment, paymentFixture, shop, storeApi, test } from "./support";
 
 test("browses the catalog and shows the empty search state", async ({ page }, info) => {
   const store = await storeApi("/store");
@@ -279,6 +279,91 @@ test("places a free order with nothing to pay", async ({ page }) => {
   expect(await expectTotalsAddUp(page.getByRole("main"))).toBe("$0.00");
   const order = await storeApi(`/orders/${page.url().split("/").at(-1)}`, { token });
   expect(order.payments).toEqual([]);
+});
+
+test.describe("hosted payment", () => {
+  test.skip(!paymentFixture, "needs a mock hosted payment page");
+  const notCompleted = "Payment was not completed. Choose a payment method and try again.";
+
+  test("pays on the hosted page and places the order once", async ({ page }) => {
+    const { cartId } = await openCheckout(page);
+    const { token } = await cartToken(page);
+    await fillAddress(page);
+    await deliverySection(page).getByRole("radio").first().check();
+    const card = page.getByRole("radio", { name: /^Card/ });
+    await expect(card).not.toBeChecked();
+    await card.check();
+    await expect(page.getByText("You will finish paying on a secure payment page and come back here.")).toBeVisible();
+    await expectNoOverflow(page);
+    await page.getByRole("button", { name: "Continue to payment" }).click();
+    await expect(page.getByRole("heading", { name: "Mock checkout" })).toBeVisible({ timeout: 30_000 });
+    const returned = page.waitForURL(/confirm-payment|order-placed/);
+    await page.locator("#pay").click();
+    await returned;
+    await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
+    await expect(page.getByText("Keep this page for your order number. We received your payment.")).toBeVisible();
+    await expect(page.getByRole("listitem").filter({ hasText: "Card" })).toContainText("$25.00");
+    await expect(page.getByRole("button", { name: "Cancel order" })).toHaveCount(0);
+    await expectNoOverflow(page);
+    const confirmation = page.url();
+    await page.goto(`${shop}/confirm-payment/${cartId}`);
+    await expect(page).toHaveURL(confirmation);
+    const order = await storeApi(`/orders/${confirmation.split("/").at(-1)}`, { token });
+    expect(order.payments).toHaveLength(1);
+  });
+
+  test("returns to checkout after a canceled payment", async ({ page }) => {
+    const { cartId } = await openCheckout(page);
+    await openPayment(page);
+    await page.locator("#cancel").click();
+    await expect(page.getByText(notCompleted)).toBeVisible({ timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/checkout/${cartId}\\?payment_error=`));
+    await expectNoOverflow(page);
+
+    await page.goto(`${shop}/checkout/${cartId}?payment_error=made-up-value`);
+    await expect(page.getByText(notCompleted)).toBeVisible();
+    await expect(page.getByText("made-up-value")).toHaveCount(0);
+
+    // A session left open, as Stripe does on cancel, also returns to checkout and can be reused.
+    await page.getByRole("radio", { name: /^Card/ }).check();
+    await page.getByRole("button", { name: "Continue to payment" }).click();
+    await expect(page.getByRole("heading", { name: "Mock checkout" })).toBeVisible({ timeout: 30_000 });
+    const hosted = page.url();
+    await page.goto(`${shop}/confirm-payment/${cartId}`);
+    await expect(page.getByText(notCompleted)).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("radio", { name: /^Card/ }).check();
+    await page.getByRole("button", { name: "Continue to payment" }).click();
+    await expect(page).toHaveURL(hosted, { timeout: 30_000 });
+  });
+
+  test("waits for a processing payment and offers to check again", async ({ page }) => {
+    const { cartId } = await openCheckout(page);
+    await openPayment(page);
+    await page.clock.install();
+    await page.locator("#pending").click();
+    await expect(page.getByRole("status", { name: "Confirming your payment" })).toBeVisible({ timeout: 30_000 });
+    await expectNoOverflow(page);
+    const again = page.getByRole("button", { name: "Check payment again" });
+    await expect(async () => {
+      await page.clock.runFor(2000);
+      await expect(again).toBeVisible({ timeout: 500 });
+    }).toPass({ timeout: 45_000 });
+    await expect(page.getByText("Your payment is still being confirmed. Check again in a moment and do not pay twice.")).toBeVisible();
+    await expectNoOverflow(page);
+    await again.click();
+    await expect(page.getByRole("button", { name: "Checking payment" })).toBeDisabled();
+    await page.goto(`${shop}/checkout/${cartId}`);
+    await expect(page).toHaveURL(new RegExp(`/confirm-payment/${cartId}`));
+  });
+
+  test("explains a return with no payment to confirm", async ({ page }) => {
+    const { cartId } = await openCheckout(page);
+    await page.goto(`${shop}/confirm-payment/${cartId}`);
+    await expect(page.getByRole("heading", { name: "No payment to confirm" })).toBeVisible();
+    await expectNoOverflow(page);
+    await page.getByRole("link", { name: "Back to checkout" }).click();
+    await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+  });
 });
 
 test("ships no secrets in client bundles", async ({ page }) => {

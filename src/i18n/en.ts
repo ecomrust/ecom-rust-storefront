@@ -160,6 +160,7 @@ export const en = {
     placed: "Order placed",
     canceled: "Order canceled",
     body: "Keep this page for your order number. Payment is recorded as Pay later.",
+    paidBody: "Keep this page for your order number. We received your payment.",
     freeBody: "Keep this page for your order number. Delivery and payment details appear with the order.",
     canceledBody: "This order is canceled and its reserved stock is released.",
     number: "Order number",

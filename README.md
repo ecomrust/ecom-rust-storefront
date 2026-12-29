@@ -47,4 +47,4 @@ That run skips the tests that need the seeded delivery offer, coupons, and tax. 
 ECOM_BIN=/path/to/ecom node e2e/live-run.mjs
 ```
 
-`e2e/live-run.mjs` starts a temporary SQLite kernel, seeds a product, the delivery offer, coupons, and a Texas tax rate, runs the suite, and stops the kernel.
+`e2e/live-run.mjs` starts a temporary SQLite kernel, seeds a product, the delivery offer, coupons, and a Texas tax rate, runs the suite, and stops the kernel. Set `STRIPE_MOCK_BIN` to the kernel's `stripe-mock` binary to also run hosted payment against that local mock.
