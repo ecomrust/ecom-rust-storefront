@@ -1,0 +1,113 @@
+import { test as base, expect, type Page } from "@playwright/test";
+
+export const live = process.env.E2E_LIVE === "1";
+export const apiUrl = process.env.ECOM_API_URL!;
+export const apiKey = process.env.ECOM_PUBLISHABLE_KEY!;
+export const shop = "/us/en";
+
+export async function storeApi(path: string, init: { method?: string; body?: unknown; token?: string } = {}) {
+  const method = init.method ?? "GET";
+  const headers: Record<string, string> = { "x-ecom-api-key": apiKey, "content-type": "application/json" };
+  if (init.token) headers["x-ecom-cart-token"] = init.token;
+  if (method !== "GET") headers["idempotency-key"] = crypto.randomUUID();
+  const response = await fetch(`${apiUrl}/api/v1/store${path}`, {
+    method,
+    headers,
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(`${method} ${path} answered ${response.status}`);
+  return data;
+}
+
+export async function control(body: Record<string, unknown>) {
+  await fetch(`${apiUrl}/_control`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export interface Seen {
+  responses: string[];
+}
+
+/** Fails any test whose browser traffic reaches the Store API or carries the publishable key. */
+export const test = base.extend<{ traffic: Seen }>({
+  traffic: [
+    async ({ page }, use) => {
+      const traffic: Seen = { responses: [] };
+      const requests: string[] = [];
+      const pending: Promise<void>[] = [];
+      const problems: string[] = [];
+      page.on("request", (request) => {
+        requests.push(`${request.url()}\n${JSON.stringify(request.headers())}\n${request.postData() ?? ""}`);
+        if (request.url().includes("/api/v1/")) problems.push(`browser called ${request.url()}`);
+      });
+      page.on("response", (response) => {
+        const type = response.headers()["content-type"] ?? "";
+        if (!/javascript|html|x-component|json|text/.test(type)) return;
+        pending.push(
+          response.text().then(
+            (body) => void traffic.responses.push(body),
+            () => undefined,
+          ),
+        );
+      });
+      page.on("pageerror", (error) => problems.push(error.message));
+      page.on("console", (message) => {
+        if (message.type() === "error" && /Content Security Policy|hydrat/i.test(message.text())) problems.push(message.text());
+      });
+      await use(traffic);
+      await Promise.all(pending);
+      expect(requests.length).toBeGreaterThan(0);
+      expect(traffic.responses.length).toBeGreaterThan(0);
+      for (const seen of [...requests, ...traffic.responses]) {
+        if (seen.includes(apiKey)) problems.push("publishable key reached the browser");
+      }
+      expect(problems).toEqual([]);
+    },
+    { auto: true },
+  ],
+});
+
+export async function expectNoOverflow(page: Page) {
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+}
+
+export async function fillCheckout(page: Page) {
+  const fields: Record<string, string> = {
+    Email: "shopper@example.com",
+    "First name": "Ada",
+    "Last name": "Buyer",
+    Address: "1 Main Street",
+    City: "Austin",
+    "Postal code": "78701",
+  };
+  for (const [label, value] of Object.entries(fields)) await page.getByLabel(label, { exact: true }).fill(value);
+  await page.getByRole("group", { name: "Delivery method" }).getByRole("radio").check();
+  await expect(page.getByRole("radio", { name: /Pay later/ })).toBeChecked();
+}
+
+export async function addFirstProduct(page: Page) {
+  const listed = await storeApi("/products");
+  const product = listed.data.find((p: { purchasable: boolean }) => p.purchasable);
+  expect(product, "a purchasable product is published").toBeDefined();
+  await page.goto(`${shop}/products/${product.slug}`);
+  await page.getByRole("button", { name: "Add to cart" }).click();
+  const drawer = page.getByRole("dialog", { name: "Cart" });
+  await expect(drawer.getByText(product.name)).toBeVisible();
+  return { product, drawer };
+}
+
+export async function openCheckout(page: Page) {
+  const { product, drawer } = await addFirstProduct(page);
+  await drawer.getByRole("link", { name: "Check out" }).click();
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+  return { product, cartId: page.url().split("/").at(-1)! };
+}
+
+export async function cartToken(page: Page) {
+  const cookie = (await page.context().cookies()).find((c) => c.name.endsWith("ecom_cart"))!;
+  expect(cookie.httpOnly).toBe(true);
+  return JSON.parse(Buffer.from(cookie.value.split(".")[0], "base64url").toString()) as { id: string; token: string };
+}
+
+export { expect };
