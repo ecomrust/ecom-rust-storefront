@@ -1,0 +1,340 @@
+// In-memory stand-in for the kernel Store API, using its routes, field names and error codes.
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+
+const port = Number(process.env.FAKE_STORE_PORT || 4010);
+const apiKey = process.env.ECOM_PUBLISHABLE_KEY;
+const origin = `http://127.0.0.1:${port}`;
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+const money = (amount) => (amount == null ? null : { amount, currency: "USD" });
+const cents = (amount) => BigInt(amount.replace(".", ""));
+const decimal = (value) => `${value / 100n}.${String(value % 100n).padStart(2, "0")}`;
+const now = () => new Date().toISOString();
+const list = (data) => ({ data, meta: { next_cursor: null, has_more: false } });
+
+class Failure extends Error {
+  constructor(status, code, details = {}, fields = {}) {
+    super(code);
+    Object.assign(this, { status, code, details, fields });
+  }
+}
+const fail = (status, code, details, fields) => {
+  throw new Failure(status, code, details, fields);
+};
+
+const apparel = { id: randomUUID(), name: "Apparel", permalink: "apparel", parent_id: null };
+const empty = { id: randomUUID(), name: "Seasonal", permalink: "seasonal", parent_id: null };
+const categories = [apparel, empty];
+const size = { id: randomUUID(), name: "size", label: "Size", values: ["S", "M"].map((l) => ({ id: randomUUID(), name: l.toLowerCase(), label: l })) };
+const products = [];
+
+function product(name, variants, { category = apparel, image = false, options = [] } = {}) {
+  const entry = {
+    id: randomUUID(),
+    name,
+    slug: name.toLowerCase().replaceAll(" ", "-"),
+    description: `${name} made for everyday use.`,
+    category: category?.id,
+    options,
+    image,
+    archived: false,
+    variants: variants.map(([amount, stock, values = []]) => ({
+      id: randomUUID(),
+      sku: `${name.slice(0, 3).toUpperCase()}-${products.length}-${values.length ? size.values.find((v) => v.id === values[0]).label : "STD"}`,
+      price: money(amount),
+      stock,
+      option_value_ids: values,
+      options_text: values.map((v) => `Size: ${size.values.find((s) => s.id === v).label}`).join(", "),
+    })),
+  };
+  products.push(entry);
+  return entry;
+}
+
+product("Linen Shirt", [["25.00", 500, [size.values[0].id]], ["27.00", 500, [size.values[1].id]]], { image: true, options: [size] });
+product("Straw Hat", [["12.00", 500]]);
+product("Canvas Tote", [["18.00", 0]]);
+product("Limited Mug", [["9.00", 2]], { category: null });
+product("Sample Scarf", [["15.00", 100, [size.values[0].id]], [null, 100, [size.values[1].id]]], { options: [size] });
+for (let i = 1; i <= 22; i++) product(`Pantry Item ${i}`, [["3.00", 50]], { category: null });
+
+const delivery = { id: randomUUID(), name: "Standard", code: "standard", fulfillment_type: "shipping", is_default: true };
+const payLater = { id: randomUUID(), name: "Pay later", description: null, provider: "ecom.payments:offline", session_required: false, source_required: false, storefront_adapter: "offline" };
+const carts = new Map();
+const orders = new Map();
+const replays = new Map();
+const outcomes = new Map();
+
+const variantJson = (v) => ({ id: v.id, sku: v.sku, price: v.price, options_text: v.options_text, option_value_ids: v.option_value_ids, in_stock: v.stock > 0, purchasable: Boolean(v.price) && v.stock > 0 });
+const imageUrl = (p) => `${origin}/files/public/${p.id}/a.png`;
+function productJson(p) {
+  const variants = p.variants.map(variantJson);
+  return {
+    id: p.id,
+    name: p.name,
+    slug: p.slug,
+    description: p.description,
+    purchasable: variants.some((v) => v.purchasable),
+    in_stock: variants.some((v) => v.in_stock),
+    default_variant_id: variants[0].id,
+    price: variants.find((v) => v.price)?.price ?? null,
+    thumbnail_url: p.image ? imageUrl(p) : null,
+  };
+}
+const findVariant = (id) => {
+  for (const p of products) {
+    const v = p.variants.find((v) => v.id === id);
+    if (v) return { p, v };
+  }
+};
+
+const lineJson = (l) => {
+  const { p, v } = findVariant(l.variant_id);
+  return { id: l.id, variant_id: v.id, product_id: p.id, quantity: l.quantity, price: l.price, amount: decimal(cents(l.price) * BigInt(l.quantity)), name: p.name, sku: v.sku, options_text: v.options_text };
+};
+const totalOf = (c) => decimal(c.items.reduce((sum, l) => sum + cents(l.price) * BigInt(l.quantity), 0n));
+
+function requirements(c) {
+  const out = [];
+  const need = (step, code) => out.push({ code, step });
+  if (!c.items.length) need("cart", "line_items_required");
+  if (c.items.some((l) => findVariant(l.variant_id).p.archived)) need("cart", "not_orderable");
+  if (!c.email) need("address", "email_required");
+  if (c.items.length && !c.shipping_address) need("address", "ship_address_required");
+  if (c.items.length && !c.delivery_method_id) need("delivery", "delivery_method_required");
+  if (cents(totalOf(c)) > 0n && !c.payments.length) need("payment", "payment_required");
+  return out;
+}
+
+function cartJson(c, token = null) {
+  return {
+    id: c.id,
+    token,
+    email: c.email,
+    currency: "USD",
+    item_total: totalOf(c),
+    delivery_total: "0.00",
+    total: totalOf(c),
+    total_quantity: c.items.reduce((n, l) => n + l.quantity, 0),
+    totals_stale: Boolean(c.totals_stale),
+    delivery_method_id: c.delivery_method_id,
+    shipping_address: c.shipping_address,
+    customer_id: null,
+    current_step: "address",
+    completed_steps: [],
+    completed_at: c.completed_at,
+    order_id: c.order_id,
+    requirements: requirements(c),
+    items: c.items.map(lineJson),
+    payments: c.payments,
+  };
+}
+
+function cartFor(id, token) {
+  const cart = carts.get(id);
+  if (!cart || cart.token !== token) fail(404, "not_found");
+  return cart;
+}
+const editable = (c) => (c.completed_at ? fail(409, "cart_completed") : c);
+
+function setQuantity(c, variantId, quantity) {
+  const found = findVariant(variantId);
+  if (!found || found.p.archived || !found.v.price) fail(422, "not_orderable");
+  if (quantity > found.v.stock) fail(422, "out_of_stock");
+  const line = c.items.find((l) => l.variant_id === variantId);
+  if (line) line.quantity = quantity;
+  else c.items.push({ id: randomUUID(), variant_id: variantId, quantity, price: found.v.price.amount });
+}
+
+const orderJson = ({ token: _token, ...order }) => order;
+
+function complete(c, expected) {
+  if (c.order_id && orders.has(c.order_id)) return { kind: "order", order: orderJson(orders.get(c.order_id)) };
+  if (c.payments.some((p) => p.outcome_unknown)) fail(409, "provider_outcome_unknown");
+  if (expected !== totalOf(c)) fail(409, "cart_changed");
+  const missing = requirements(c);
+  if (missing.length) fail(422, "checkout_incomplete", { requirements: missing });
+  const forced = outcomes.get(c.id);
+  if (forced === "provider_outcome_unknown") {
+    Object.assign(c.payments[0], { status: "processing", outcome_unknown: true });
+    fail(409, "provider_outcome_unknown");
+  }
+  if (forced) {
+    outcomes.delete(c.id);
+    fail(422, forced, { requirements: [{ code: "ship_address_required", step: "address" }] });
+  }
+  const body = cartJson(c);
+  const order = {
+    token: c.token,
+    id: randomUUID(),
+    number: `R${1000 + orders.size}`,
+    status: "placed",
+    payment_status: "authorized",
+    fulfillment_status: "unfulfilled",
+    cart_id: c.id,
+    email: c.email,
+    currency: "USD",
+    item_total: body.item_total,
+    delivery_total: "0.00",
+    discount_total: "0.00",
+    additional_tax_total: "0.00",
+    total: body.total,
+    total_quantity: body.total_quantity,
+    completed_at: now(),
+    canceled_at: null,
+    created_at: now(),
+    items: body.items,
+    payments: c.payments.map((p) => ({ ...p, status: "pending" })),
+  };
+  for (const l of c.items) findVariant(l.variant_id).v.stock -= l.quantity;
+  orders.set(order.id, order);
+  Object.assign(c, { completed_at: order.completed_at, order_id: order.id });
+  return { kind: "order", order: orderJson(order) };
+}
+
+const routes = [
+  ["GET", /^store$/, () => ({ id: delivery.id, name: "Fake Goods", default_currency: "USD", default_locale: "en", default_country_code: "US", server_side_key: true })],
+  ["GET", /^delivery_methods$/, () => list([delivery])],
+  ["GET", /^categories$/, () => list(categories)],
+  ["GET", /^categories\/([^/]+)$/, ({ params: [key] }) => categories.find((c) => c.id === key || c.permalink === key) ?? fail(404, "not_found")],
+  ["GET", /^products$/, ({ query }) => {
+    const search = query.get("filter[search][contains]")?.toLowerCase();
+    const category = query.get("filter[category_id][in]");
+    const cursor = query.get("cursor");
+    const all = products.filter((p) => !p.archived && (!category || p.category === category) && (!search || p.name.toLowerCase().includes(search)));
+    const start = cursor ? all.findIndex((p) => p.id === cursor) + 1 : 0;
+    const page = all.slice(start, start + 24);
+    const more = start + 24 < all.length;
+    return { data: page.map(productJson), meta: { next_cursor: more ? page.at(-1).id : null, has_more: more, total_count: all.length } };
+  }],
+  ["GET", /^products\/([^/]+)$/, ({ params: [key] }) => {
+    const p = products.find((p) => !p.archived && (p.id === key || p.slug === key)) ?? fail(404, "not_found");
+    const media = p.image ? [0, 1].map((i) => ({ id: randomUUID(), alt: `${p.name} view ${i + 1}`, position: i, original_url: imageUrl(p) })) : [];
+    return { ...productJson(p), variants: p.variants.map(variantJson), option_types: p.options, media };
+  }],
+  ["POST", /^carts$/, () => {
+    const c = { id: randomUUID(), token: randomUUID(), email: null, delivery_method_id: null, shipping_address: null, completed_at: null, order_id: null, items: [], payments: [] };
+    carts.set(c.id, c);
+    return [201, cartJson(c, c.token)];
+  }],
+  ["GET", /^carts\/([^/]+)$/, ({ params: [id], token }) => cartJson(cartFor(id, token))],
+  ["PATCH", /^carts\/([^/]+)$/, ({ params: [id], token, body }) => {
+    const c = editable(cartFor(id, token));
+    if (body.email === "taken@example.com") fail(422, "validation_error", {}, { email: ["Email is already in use"] });
+    if (body.email) c.email = body.email.toLowerCase();
+    if (body.shipping_address) {
+      if (!body.shipping_address.city || body.shipping_address.country_code?.length !== 2) fail(422, "validation_error");
+      c.shipping_address = { address2: null, state_code: null, ...body.shipping_address, id: randomUUID() };
+    }
+    if (body.delivery_method_id) {
+      if (body.delivery_method_id !== delivery.id) fail(422, "delivery_method_required");
+      c.delivery_method_id = delivery.id;
+    }
+    return cartJson(c);
+  }],
+  ["POST", /^carts\/([^/]+)\/items$/, ({ params: [id], token, body }) => {
+    const c = editable(cartFor(id, token));
+    const current = c.items.find((l) => l.variant_id === body.variant_id)?.quantity ?? 0;
+    setQuantity(c, body.variant_id, current + body.quantity);
+    return cartJson(c);
+  }],
+  ["PATCH", /^carts\/([^/]+)\/items\/([^/]+)$/, ({ params: [id, item], token, body }) => {
+    const c = editable(cartFor(id, token));
+    const line = c.items.find((l) => l.id === item) ?? fail(404, "not_found");
+    setQuantity(c, line.variant_id, body.quantity);
+    return cartJson(c);
+  }],
+  ["DELETE", /^carts\/([^/]+)\/items\/([^/]+)$/, ({ params: [id, item], token }) => {
+    const c = editable(cartFor(id, token));
+    if (!c.items.some((l) => l.id === item)) fail(404, "not_found");
+    c.items = c.items.filter((l) => l.id !== item);
+    return cartJson(c);
+  }],
+  ["GET", /^carts\/([^/]+)\/payment_methods$/, ({ params: [id], token }) => (cartFor(id, token), list([payLater]))],
+  ["POST", /^carts\/([^/]+)\/payments$/, ({ params: [id], token, body }) => {
+    const c = editable(cartFor(id, token));
+    if (body.payment_method_id !== payLater.id || cents(totalOf(c)) <= 0n) fail(422, "validation_error");
+    const payment = { id: randomUUID(), payment_method_id: payLater.id, status: "checkout", amount: totalOf(c), currency: "USD" };
+    c.payments = [{ ...payment, outcome_unknown: false, payment_method: { id: payLater.id, name: payLater.name } }];
+    return [201, payment];
+  }],
+  ["POST", /^carts\/([^/]+)\/complete$/, ({ params: [id], token, body }) => {
+    const c = cartFor(id, token);
+    if (!c.completed_at && c.items.some((l) => l.quantity > findVariant(l.variant_id).v.stock)) fail(422, "out_of_stock");
+    return complete(c, body.expected_total);
+  }],
+  ["GET", /^orders\/([^/]+)$/, ({ params: [id], token }) => orderJson(orderFor(id, token))],
+  ["POST", /^orders\/([^/]+)\/cancel$/, ({ params: [id], token }) => {
+    const order = orderFor(id, token);
+    if (order.status !== "placed") fail(422, "not_cancellable");
+    for (const l of order.items) findVariant(l.variant_id).v.stock += l.quantity;
+    Object.assign(order, { status: "canceled", payment_status: "voided", canceled_at: now() });
+    order.payments.forEach((p) => (p.status = "void"));
+    return orderJson(order);
+  }],
+];
+
+function orderFor(id, token) {
+  const order = orders.get(id);
+  if (!order || order.token !== token) fail(404, "not_found");
+  return order;
+}
+
+// Test-only controls for states the live kernel cannot be asked to produce.
+function control(body) {
+  const cart = body.cart && carts.get(body.cart);
+  if (body.outcome) outcomes.set(body.cart, body.outcome);
+  if (body.stock) findVariant(products.find((p) => p.name === body.stock.name).variants[0].id).v.stock = body.stock.value;
+  if (body.stale) cart.totals_stale = true;
+  return { ok: true };
+}
+
+createServer(async (req, res) => {
+  const send = (status, body) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+  const url = new URL(req.url, origin);
+  if (url.pathname === "/health") return send(200, { ok: true });
+  if (url.pathname.startsWith("/files/public/")) {
+    res.writeHead(200, { "content-type": "image/png" });
+    return res.end(PNG);
+  }
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString();
+  const body = raw ? JSON.parse(raw) : {};
+  if (url.pathname === "/_control") return send(200, control(body));
+  if (req.headers["x-ecom-api-key"] !== apiKey) return send(401, { error: { code: "invalid_api_key", message: "", details: {}, fields: {} } });
+
+  const path = decodeURIComponent(url.pathname.replace(/^\/api\/v1\/store\//, ""));
+  const token = req.headers["x-ecom-cart-token"];
+  const key = req.headers["idempotency-key"];
+  if (req.method !== "GET" && !key) return send(400, { error: { code: "invalid_idempotency_key", message: "", details: {}, fields: {} } });
+  const slot = key && `${token ?? apiKey}:${key}`;
+  const print = `${req.method} ${url.pathname} ${raw}`;
+  const seen = slot && replays.get(slot);
+  if (seen) {
+    if (seen.print !== print) return send(422, { error: { code: "idempotency_key_reused", message: "", details: {}, fields: {} } });
+    return send(seen.status, seen.body);
+  }
+
+  let status;
+  let payload;
+  try {
+    const route = routes.find(([method, pattern]) => method === req.method && pattern.test(path)) ?? fail(404, "not_found");
+    const out = route[2]({ params: path.match(route[1]).slice(1), query: url.searchParams, body, token });
+    [status, payload] = Array.isArray(out) ? out : [200, out];
+  } catch (error) {
+    if (!(error instanceof Failure)) console.error(error);
+    status = error.status ?? 500;
+    payload = { error: { code: error.code ?? "internal_error", message: error.message, details: error.details ?? {}, fields: error.fields ?? {} } };
+  }
+  const frozen = JSON.parse(JSON.stringify(payload));
+  if (slot && status < 500) replays.set(slot, { print, status, body: frozen });
+  send(status, frozen);
+}).listen(port, "127.0.0.1");

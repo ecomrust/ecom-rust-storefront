@@ -1,0 +1,184 @@
+/** A decimal amount on the wire, such as "25.00". */
+export type Decimal = string;
+
+export interface Money {
+  amount: Decimal;
+  currency: string;
+}
+
+export interface List<T> {
+  data: T[];
+  meta: { next_cursor: string | null; has_more: boolean; total_count?: number };
+}
+
+export interface Store {
+  id: string;
+  name: string;
+  default_currency: string;
+  default_locale: string;
+  default_country_code: string;
+  server_side_key: boolean;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  purchasable: boolean;
+  in_stock: boolean;
+  default_variant_id: string | null;
+  price: Money | null;
+  thumbnail_url: string | null;
+}
+
+export interface Variant {
+  id: string;
+  sku: string | null;
+  price: Money | null;
+  options_text: string;
+  option_value_ids: string[];
+  in_stock: boolean;
+  purchasable: boolean;
+}
+
+export interface OptionType {
+  id: string;
+  name: string;
+  label: string;
+  values: { id: string; name: string; label: string }[];
+}
+
+export interface Media {
+  id: string;
+  alt: string | null;
+  position: number;
+  original_url: string;
+}
+
+export interface ProductDetail extends Product {
+  variants: Variant[];
+  option_types: OptionType[];
+  media: Media[];
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  permalink: string;
+  parent_id: string | null;
+}
+
+export interface Line {
+  id: string;
+  variant_id: string;
+  product_id: string;
+  quantity: number;
+  price: Decimal;
+  amount: Decimal;
+  name: string;
+  sku: string | null;
+  options_text: string;
+}
+
+export interface Requirement {
+  code: string;
+  step: string;
+}
+
+export interface Address {
+  first_name?: string | null;
+  last_name?: string | null;
+  address1?: string | null;
+  address2?: string | null;
+  city: string;
+  state_code?: string | null;
+  postal_code?: string | null;
+  country_code: string;
+}
+
+export interface Payment {
+  id: string;
+  payment_method_id: string;
+  status: string;
+  amount: Decimal;
+  currency: string;
+  outcome_unknown: boolean;
+  payment_method: { id: string; name: string };
+}
+
+export interface Cart {
+  id: string;
+  email: string | null;
+  currency: string;
+  item_total: Decimal;
+  delivery_total: Decimal;
+  total: Decimal;
+  total_quantity: number;
+  totals_stale: boolean;
+  delivery_method_id: string | null;
+  shipping_address: (Address & { id: string }) | null;
+  customer_id: string | null;
+  current_step: string;
+  completed_steps: string[];
+  completed_at: string | null;
+  order_id: string | null;
+  requirements: Requirement[];
+  items: Line[];
+  payments: Payment[];
+}
+
+export interface CreatedCart extends Cart {
+  token: string;
+}
+
+export interface CartUpdate {
+  email?: string;
+  shipping_address?: Address;
+  delivery_method_id?: string;
+}
+
+export interface DeliveryMethod {
+  id: string;
+  name: string;
+  code: string | null;
+  fulfillment_type: string;
+  is_default: boolean;
+}
+
+export interface PaymentMethod {
+  id: string;
+  name: string;
+  description: string | null;
+  provider: string;
+  session_required: boolean;
+  source_required: boolean;
+  storefront_adapter: string | null;
+}
+
+export interface Order {
+  id: string;
+  number: string;
+  status: string;
+  payment_status: string;
+  fulfillment_status: string;
+  cart_id: string | null;
+  email: string | null;
+  currency: string;
+  item_total: Decimal;
+  delivery_total: Decimal;
+  discount_total: Decimal;
+  additional_tax_total: Decimal;
+  total: Decimal;
+  total_quantity: number;
+  completed_at: string | null;
+  canceled_at: string | null;
+  created_at: string;
+  items: Line[];
+  payments: Payment[];
+}
+
+export interface Completed {
+  kind: "order";
+  order: Order;
+}

@@ -1,0 +1,142 @@
+import type { Page, Route } from "@playwright/test";
+import { addFirstProduct, cartToken, expect, fillCheckout, openCheckout, shop, storeApi, test } from "./support";
+
+type Kind = "email" | "shipping_address" | "delivery_method_id" | "submissionKey";
+
+function kindOf(route: Route): Kind | "reload" | undefined {
+  const request = route.request();
+  if (request.method() !== "POST" || !request.headers()["next-action"]) return undefined;
+  const body = request.postData() ?? "";
+  for (const kind of ["submissionKey", "email", "shipping_address", "delivery_method_id"] as const) {
+    if (body.includes(`"${kind}"`)) return kind;
+  }
+  return body ? "reload" : undefined;
+}
+
+/** Lets a test hold or fail checkout actions as they leave the browser. */
+async function intercept(page: Page) {
+  const sent: Kind[] = [];
+  const handlers: Partial<Record<Kind, (route: Route) => Promise<void>>> = {};
+  await page.route(`**${shop}/checkout/**`, async (route) => {
+    const kind = kindOf(route);
+    if (kind && kind !== "reload") {
+      sent.push(kind);
+      const handler = handlers[kind];
+      if (handler) return handler(route);
+    }
+    await route.continue();
+  });
+  return {
+    sent,
+    fail: (kind: Kind) => (handlers[kind] = (route) => route.abort()),
+    hold: (kind: Kind) => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      handlers[kind] = async (route) => {
+        await held;
+        await route.continue();
+      };
+      return () => {
+        delete handlers[kind];
+        release();
+      };
+    },
+    heal: (kind: Kind) => delete handlers[kind],
+  };
+}
+
+async function kernelCart(page: Page) {
+  const { id, token } = await cartToken(page);
+  return storeApi(`/carts/${id}`, { token });
+}
+
+const unreachable = "The store is not responding. Try again in a moment.";
+
+test("Place order resends a failed address save and never submits the old one", async ({ page }) => {
+  const actions = await intercept(page);
+  await openCheckout(page);
+  await fillCheckout(page);
+  await expect.poll(async () => (await kernelCart(page)).delivery_method_id).toBeTruthy();
+  const place = page.getByRole("button", { name: "Place order" });
+  const banner = page.getByText(unreachable);
+
+  actions.fail("shipping_address");
+  await page.getByLabel("Postal code").fill("78702");
+  await page.getByLabel("Email", { exact: true }).fill("second@example.com");
+  await page.getByLabel("Email", { exact: true }).blur();
+  // A later successful save leaves this failure visible.
+  await expect.poll(async () => (await kernelCart(page)).email).toBe("second@example.com");
+  await expect(banner).toBeVisible();
+  await page.getByLabel("Email", { exact: true }).fill("third@example.com");
+  await expect.poll(async () => (await kernelCart(page)).email).toBe("third@example.com");
+  await expect(banner).toBeVisible();
+
+  await place.click();
+  await expect.poll(() => actions.sent.filter((k) => k === "shipping_address").length).toBeGreaterThan(2);
+  await expect(place).toBeEnabled();
+  expect(actions.sent).not.toContain("submissionKey");
+  expect((await kernelCart(page)).shipping_address.postal_code).toBe("78701");
+
+  actions.heal("shipping_address");
+  actions.fail("submissionKey");
+  await place.click();
+  await expect.poll(() => actions.sent.includes("submissionKey")).toBe(true);
+  expect((await kernelCart(page)).shipping_address.postal_code).toBe("78702");
+});
+
+test("Place order retries a failed delivery method save", async ({ page }) => {
+  const actions = await intercept(page);
+  await openCheckout(page);
+  actions.fail("delivery_method_id");
+  await fillCheckout(page);
+  const banner = page.getByText(unreachable);
+  await expect(banner).toBeVisible();
+  await page.getByLabel("City", { exact: true }).fill("Dallas");
+  await expect.poll(async () => (await kernelCart(page)).shipping_address?.city).toBe("Dallas");
+  await expect(banner).toBeVisible();
+
+  const place = page.getByRole("button", { name: "Place order" });
+  await place.click();
+  await expect.poll(() => actions.sent.filter((k) => k === "delivery_method_id").length).toBe(2);
+  await expect(place).toBeEnabled();
+  expect(actions.sent).not.toContain("submissionKey");
+
+  actions.heal("delivery_method_id");
+  // Stop at the placement call once the resave has landed.
+  actions.fail("submissionKey");
+  await place.click();
+  await expect.poll(() => actions.sent.includes("submissionKey")).toBe(true);
+  expect((await kernelCart(page)).delivery_method_id).toBeTruthy();
+});
+
+test("saves edits made while a checkout save is pending", async ({ page }) => {
+  const actions = await intercept(page);
+  await openCheckout(page);
+  const release = actions.hold("email");
+  const email = page.getByLabel("Email", { exact: true });
+  await email.fill("first@example.com");
+  await expect.poll(() => actions.sent).toContain("email");
+  await email.fill("latest@example.com");
+  await email.blur();
+  release();
+  await expect.poll(async () => (await kernelCart(page)).email).toBe("latest@example.com");
+  await expect(email).toHaveValue("latest@example.com");
+});
+
+test("does not place an order whose saved details changed in another tab", async ({ page }) => {
+  await openCheckout(page);
+  await fillCheckout(page);
+  await expect.poll(async () => (await kernelCart(page)).delivery_method_id).toBeTruthy();
+  const { id, token } = await cartToken(page);
+  await storeApi(`/carts/${id}`, { method: "PATCH", token, body: { email: "other@example.com" } });
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByText("Some checkout details are not saved yet.")).toBeVisible();
+  expect((await kernelCart(page)).completed_at).toBeNull();
+});
+
+test("the cart drawer finds a cart started in another tab", async ({ page, context }) => {
+  await page.goto(`${shop}/products`);
+  await addFirstProduct(await context.newPage());
+  await page.getByRole("link", { name: "Open cart" }).click();
+  await expect(page.getByRole("dialog", { name: "Cart" }).getByText("1 item")).toBeVisible();
+});

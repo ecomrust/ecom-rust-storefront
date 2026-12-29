@@ -1,0 +1,93 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { StoreApiError } from "@ecom/sdk";
+
+const id = (n: number) => `00000000-0000-0000-0000-00000000000${n}`;
+const [cartId, methodId, deliveryId, orderId, submissionKey] = [1, 2, 3, 4, 5].map(id);
+
+const state = vi.hoisted(() => ({ api: {} as Record<string, unknown>, placed: [] as unknown[] }));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("@/lib/api/client", () => ({ storeClient: () => state.api }));
+vi.mock("@/lib/api/cookies", () => ({
+  readCart: async () => ({ id: "00000000-0000-0000-0000-000000000001", token: "t" }),
+  readPlaced: async () => state.placed,
+  recordPlaced: async (entry: unknown) => void state.placed.push(entry),
+}));
+
+const { placeOrder } = await import("@/lib/actions/checkout");
+
+const shipping_address = { first_name: "A", last_name: "B", address1: "1", city: "C", postal_code: "1", country_code: "US" };
+const input = {
+  cartId,
+  expected: { email: "a@b.co", shipping_address, delivery_method_id: deliveryId },
+  paymentMethodId: methodId,
+  expectedTotal: "10.00",
+  submissionKey,
+};
+
+function fakeApi(cart: Record<string, unknown> = {}) {
+  const api = {
+    getCart: vi.fn(async () => ({
+      id: cartId, email: "a@b.co", shipping_address: { id: "x", ...shipping_address }, delivery_method_id: deliveryId,
+      total: "10.00", completed_at: null, order_id: null, payments: [],
+      requirements: [{ code: "payment_required", step: "payment" }], ...cart,
+    })),
+    listPaymentMethods: vi.fn(async () => ({ data: [{ id: methodId, storefront_adapter: "offline", session_required: false, source_required: false }] })),
+    createPayment: vi.fn(async () => ({})),
+    completeCart: vi.fn(async (_auth: { idempotencyKey?: string }, _total: string) => ({ kind: "order", order: { id: orderId } })),
+  };
+  state.api = api;
+  return api;
+}
+
+beforeEach(() => {
+  state.placed = [];
+});
+
+describe("placeOrder", () => {
+  it("pays and completes with keys derived from the submission", async () => {
+    const api = fakeApi();
+    expect(await placeOrder(input)).toEqual({ ok: true, data: { orderId } });
+    expect(api.createPayment).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: `${submissionKey}:payment` }), methodId);
+    expect(api.completeCart.mock.calls[0][0].idempotencyKey).toBe(`${submissionKey}:complete:0`);
+    expect(state.placed).toEqual([{ cart_id: cartId, id: orderId, token: "t" }]);
+  });
+
+  it("replays an order already placed", async () => {
+    const api = fakeApi();
+    state.placed = [{ cart_id: cartId, id: orderId, token: "t" }];
+    expect(await placeOrder(input)).toEqual({ ok: true, data: { orderId } });
+    expect(api.completeCart).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["validation_error", { input: { ...input, submissionKey: "nope" } }],
+    ["cart_mismatch", { input: { ...input, cartId: id(6) } }],
+    ["checkout_unsaved", { cart: { email: "old@b.co" } }],
+    ["cart_changed", { cart: { total: "11.00" } }],
+    ["checkout_incomplete", { cart: { requirements: [{ code: "not_orderable", step: "cart" }] } }],
+    ["provider_outcome_unknown", { cart: { payments: [{ status: "processing", outcome_unknown: true }] } }],
+    ["checkout_incomplete", { input: { ...input, paymentMethodId: id(7) } }],
+  ])("refuses with %s before paying", async (code, change: { input?: typeof input; cart?: Record<string, unknown> }) => {
+    const api = fakeApi(change.cart);
+    expect(await placeOrder(change.input ?? input)).toMatchObject({ ok: false, error: { code } });
+    expect(api.createPayment).not.toHaveBeenCalled();
+    expect(api.completeCart).not.toHaveBeenCalled();
+  });
+
+  it("retries a busy completion under a new key", async () => {
+    vi.useFakeTimers();
+    try {
+      const api = fakeApi();
+      api.completeCart.mockRejectedValueOnce(new StoreApiError(409, "completion_in_progress", ""));
+      const pending = placeOrder(input);
+      await vi.runAllTimersAsync();
+      expect(await pending).toEqual({ ok: true, data: { orderId } });
+      expect(api.completeCart.mock.calls.map((call) => call[0].idempotencyKey)).toEqual([
+        `${submissionKey}:complete:0`,
+        `${submissionKey}:complete:1`,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
