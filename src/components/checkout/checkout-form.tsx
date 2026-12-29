@@ -568,7 +568,7 @@ function Section({ title, busy, children }: { title: string; busy?: boolean; chi
 function Choice({ name, checked, error, onSelect, label, children }: { name: string; checked: boolean; error?: string; onSelect: () => void; label: string; children?: ReactNode }) {
   return (
     <label className={`flex min-h-11 cursor-pointer items-start gap-4 rounded-md border p-4 ${checked ? "border-foreground" : "border-border"}`}>
-      <input type="radio" name={name} checked={checked} onChange={onSelect} aria-invalid={error ? true : undefined} aria-describedby={error ? `${name}-error` : undefined} className="mt-1 size-4 shrink-0 accent-foreground" />
+      <input type="radio" name={name} autoComplete="off" checked={checked} onChange={onSelect} aria-invalid={error ? true : undefined} aria-describedby={error ? `${name}-error` : undefined} className="mt-1 size-4 shrink-0 accent-foreground" />
       <span className="flex min-w-0 flex-col gap-1">
         <span className="font-semibold wrap-anywhere">{label}</span>
         {children}

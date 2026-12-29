@@ -330,6 +330,9 @@ test.describe("hosted payment", () => {
     await page.getByRole("button", { name: "Continue to payment" }).click();
     await expect(page.getByRole("heading", { name: "Mock checkout" })).toBeVisible({ timeout: 30_000 });
     const hosted = page.url();
+    await page.goBack();
+    await page.getByRole("radio", { name: /^Card/ }).check();
+    await expect(page.getByRole("button", { name: "Continue to payment" })).toBeEnabled();
     await page.goto(`${shop}/confirm-payment/${cartId}`);
     await expect(page.getByText(notCompleted)).toBeVisible({ timeout: 30_000 });
     await page.getByRole("radio", { name: /^Card/ }).check();
