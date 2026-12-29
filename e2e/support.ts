@@ -151,6 +151,14 @@ export async function applyCode(page: Page, code: string) {
 
 export { expect };
 
+/** Turns the Stripe mock's webhook on or off. The contract fake sends no webhooks. */
+export async function paymentWebhook(on: boolean) {
+  if (!live) return;
+  const url = on ? process.env.E2E_PAYMENT_WEBHOOK! : "";
+  const response = await fetch(`${process.env.ECOM_DEV_PAYMENT_ORIGIN}/mock/webhook`, { method: "POST", body: new URLSearchParams({ url }) });
+  expect(response.ok).toBe(true);
+}
+
 /** Fills checkout and opens the hosted payment page. */
 export async function openPayment(page: Page) {
   await fillAddress(page);

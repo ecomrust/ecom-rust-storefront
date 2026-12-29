@@ -75,6 +75,7 @@ const offers = [
 ];
 const payLater = { id: randomUUID(), name: "Pay later", description: null, provider: "ecom.payments:offline", session_required: false, source_required: false, storefront_adapter: "offline" };
 const card = { id: randomUUID(), name: "Card", description: null, provider: "ecom.stripe:checkout", session_required: true, source_required: false, storefront_adapter: "redirect" };
+const bank = { ...payLater, id: randomUUID(), name: "Bank transfer" };
 const sessions = new Map();
 const carts = new Map();
 const orders = new Map();
@@ -387,11 +388,12 @@ const routes = [
   ["GET", /^carts\/([^/]+)\/payment_methods$/, ({ params: [id], token }) => {
     cartFor(id, token);
     if (settings.methods === "down") fail(503, "provider_unavailable");
-    return list(settings.methods === "none" ? [] : [payLater, card]);
+    return list(settings.methods === "none" ? [] : settings.methods === "bank" ? [payLater, bank, card] : [payLater, card]);
   }],
   ["POST", /^carts\/([^/]+)\/payment_sessions$/, ({ params: [id], token, body }) => {
     const c = editable(cartFor(id, token));
     if (body.payment_method_id !== card.id) fail(422, "sessions_unsupported");
+    if (c.providerDown) fail(503, "provider_unavailable");
     if (!URL.canParse(body.return_url)) fail(422, "invalid_return_url");
     if (requirements(c).some((r) => r.code !== "payment_required")) fail(422, "checkout_incomplete");
     const open = [...sessions.values()].find((s) => s.cart_id === c.id && ["pending", "processing"].includes(s.status));
@@ -447,6 +449,8 @@ function control(body) {
   if (body.stale) cart.totals_stale = true;
   if (body.codeFailure) cart.codeFailure = body.codeFailure;
   if (body.down !== undefined) cart.down = body.down;
+  if (body.providerDown !== undefined) cart.providerDown = body.providerDown;
+  if (body.settle) for (const s of sessions.values()) if (s.cart_id === body.cart && s.status === "pending") { s.provider = "paid"; settle(s); }
   if (body.settings) Object.assign(settings, body.settings);
   if (body.session) for (const s of sessions.values()) if (s.cart_id === body.cart && ["pending", "processing"].includes(s.status)) s.provider = body.session;
   if (body.requote) for (const key of Object.keys(cart.rateIds)) cart.rateIds[key] = randomUUID();

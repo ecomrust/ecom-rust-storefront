@@ -17,7 +17,7 @@ Open http://localhost:3001. `npm run build` does not need a reachable API. `npm 
 
 When reverse proxies sit in front of the storefront, set `ECOM_TRUSTED_PROXY_HOPS` to their number. The storefront then forwards each shopper's address from `X-Forwarded-For` as `X-Ecom-Buyer-IP`, so the kernel rate-limits shoppers separately. The storefront must be reachable only through those proxies, and each proxy must append to `X-Forwarded-For`. The default `0` forwards no address, and every shopper shares the storefront server's rate limit.
 
-Set `SITE_URL` to the storefront's public origin and the store's `storefront_url` to the same origin to offer hosted payment methods. Shoppers return from the payment page to `/confirm-payment/:id`. Payment pages must use https; for local development, `ECOM_DEV_PAYMENT_ORIGIN` allows one plain http origin.
+Set `SITE_URL` to the storefront's public origin and the store's `storefront_url` to the same origin to offer hosted payment methods. Shoppers return from the payment page to `/confirm-payment/:id`. Payment pages must use https; for local development, `ECOM_DEV_PAYMENT_ORIGIN` allows one plain http origin on `localhost`, `127.0.0.1`, or `[::1]`.
 
 ## Layout
 

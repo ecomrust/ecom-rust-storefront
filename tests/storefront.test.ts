@@ -43,9 +43,14 @@ describe("cookies and config", () => {
     expect(parseConfig(env).imageOrigins).toEqual(["http://k"]);
     expect(parseConfig({ ...env, ECOM_IMAGE_ORIGIN: "https://img.test/files" }).imageOrigins).toEqual(["http://k", "https://img.test"]);
     expect(parseConfig(env).siteUrl).toBeUndefined();
-    expect(parseConfig({ ...env, SITE_URL: "https://shop.test/", ECOM_DEV_PAYMENT_ORIGIN: "http://pay.test:1" })).toMatchObject({
-      siteUrl: "https://shop.test", devPaymentOrigin: "http://pay.test:1",
+    expect(parseConfig({ ...env, SITE_URL: "https://shop.test/", ECOM_DEV_PAYMENT_ORIGIN: "http://127.0.0.1:12111" })).toMatchObject({
+      siteUrl: "https://shop.test", devPaymentOrigin: "http://127.0.0.1:12111",
     });
+    expect(parseConfig({ ...env, ECOM_DEV_PAYMENT_ORIGIN: "http://localhost:1" }).devPaymentOrigin).toBe("http://localhost:1");
+    expect(parseConfig({ ...env, ECOM_DEV_PAYMENT_ORIGIN: "http://[::1]:1" }).devPaymentOrigin).toBe("http://[::1]:1");
+    for (const remote of ["http://pay.example.com", "http://localhost.example.com", "nope"]) {
+      expect(() => parseConfig({ ...env, ECOM_DEV_PAYMENT_ORIGIN: remote })).toThrow(/ECOM_DEV_PAYMENT_ORIGIN/);
+    }
     expect(() => parseConfig({ ...env, SITE_URL: "shop" })).toThrow(/SITE_URL/);
   });
 

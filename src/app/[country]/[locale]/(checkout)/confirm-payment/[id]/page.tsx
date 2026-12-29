@@ -23,7 +23,7 @@ export default async function ConfirmPaymentPage({ params, searchParams }: {
 
   const { session, ...rest } = await searchParams;
   const stored = await readPayment();
-  const sessionId = session === undefined ? (stored?.cart_id === id ? stored.session_id : undefined) : session;
+  const sessionId = isUuid(session) ? session : stored?.cart_id === id ? stored.session_id : undefined;
   const clientData = Object.fromEntries(
     Object.entries(rest)
       .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[0].length <= 100 && entry[1].length <= 2048)

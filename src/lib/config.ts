@@ -10,7 +10,11 @@ const schema = z.object({
   ECOM_COOKIE_SECRET: z.string().min(32).optional(),
   ECOM_IMAGE_ORIGIN: origin.optional(),
   SITE_URL: origin.optional(),
-  ECOM_DEV_PAYMENT_ORIGIN: origin.optional(),
+  // Browser tests run a production build, so this is limited to loopback hosts.
+  ECOM_DEV_PAYMENT_ORIGIN: z.url({ protocol: /^https?$/ })
+    .refine((value) => URL.canParse(value) && ["localhost", "127.0.0.1", "[::1]"].includes(new URL(value).hostname))
+    .transform((value) => new URL(value).origin)
+    .optional(),
   ECOM_TRUSTED_PROXY_HOPS: z.string().regex(/^\d{1,2}$/).transform(Number).default(0),
 });
 

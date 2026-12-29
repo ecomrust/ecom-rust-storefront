@@ -34,7 +34,7 @@ export default async function Checkout({ params, searchParams }: {
       if (error instanceof StoreApiError && error.status === 404) return undefined;
       throw error;
     });
-    if (session?.status === "processing") redirect(`${base}/confirm-payment/${id}`);
+    if (session?.status === "processing" || session?.status === "completed") redirect(`${base}/confirm-payment/${id}`);
   }
   const payments = await api.listPaymentMethods(cookie).then(
     ({ data }) => offeredMethods(data, Boolean(getConfig().siteUrl)),

@@ -52,6 +52,7 @@ function cli(...args) {
 
 let kernel;
 let mock;
+let webhookUrl = "";
 let tests;
 let log = "";
 
@@ -169,7 +170,8 @@ async function seed(setup_token) {
       provider: "ecom.stripe:checkout", name: "Card", active: true,
       secrets: { secret_key: secretKey, webhook_secret: webhookSecret },
     });
-    const hook = await fetch(`${mockOrigin}/mock/webhook`, { method: "POST", body: new URLSearchParams({ url: card.webhook_url }) });
+    webhookUrl = card.webhook_url;
+    const hook = await fetch(`${mockOrigin}/mock/webhook`, { method: "POST", body: new URLSearchParams({ url: webhookUrl }) });
     if (!hook.ok) throw new Error(`stripe mock webhook setup answered ${hook.status}`);
   }
 
@@ -214,6 +216,7 @@ try {
       ECOM_IMAGE_ORIGIN: "",
       ECOM_TRUSTED_PROXY_HOPS: "1",
       ECOM_DEV_PAYMENT_ORIGIN: mockOrigin,
+      E2E_PAYMENT_WEBHOOK: webhookUrl,
     },
   });
   code = await new Promise((done) => tests.once("exit", (status) => done(status ?? 1)));

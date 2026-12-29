@@ -33,9 +33,19 @@ export function ConfirmPayment({ cartId, sessionId, clientData }: {
   const [last, setLast] = useState<"pending" | "error">("pending");
   const started = useRef(false);
   const alive = useRef(true);
+  const running = useRef(false);
 
   async function check(retryKey?: string) {
-    if (!sessionId) return;
+    if (!sessionId || running.current) return;
+    running.current = true;
+    try {
+      await poll(sessionId, retryKey);
+    } finally {
+      running.current = false;
+    }
+  }
+
+  async function poll(sessionId: string, retryKey?: string) {
     const deadline = Date.now() + POLL_LIMIT_MS;
     for (;;) {
       const result = await confirmPayment({ cartId, sessionId, clientData, retryKey }).catch(() => ({ ok: false as const, error: networkError }));
@@ -83,9 +93,10 @@ export function ConfirmPayment({ cartId, sessionId, clientData }: {
           {shown === "pending" ? <p role="status">{t.payment.pending}</p> : <Banner>{t.payment.error}</Banner>}
           <Button
             variant="primary"
-            className="self-start"
-            disabled={view === "checking"}
+            className="self-start aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            aria-disabled={view === "checking"}
             onClick={() => {
+              if (running.current) return;
               setView("checking");
               void check(crypto.randomUUID());
             }}

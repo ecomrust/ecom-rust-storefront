@@ -472,7 +472,7 @@ export function CheckoutForm({
                         setPayWith(m.id);
                         setError(null);
                       }}
-                      label={isHosted(m) ? m.name : t.checkout.payLater}
+                      label={m.name}
                     >
                       {isHosted(m) ? (
                         <>

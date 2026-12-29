@@ -154,6 +154,18 @@ async function completeOnce(cookie: CartCookie, key: string, expectedTotal: stri
   }
 }
 
+/** Tax outages share `provider_unavailable`, so payment outages get their own code. */
+async function paymentCall<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (error) {
+    if (error instanceof StoreApiError && error.code === "provider_unavailable") {
+      throw new StoreApiError(error.status, "payment_provider_unavailable", error.message);
+    }
+    throw error;
+  }
+}
+
 /** Whether the session this browser opened for the cart has already taken or started a payment. */
 async function paying(cookie: CartCookie, key: string): Promise<boolean> {
   const stored = await readPayment();
@@ -163,7 +175,7 @@ async function paying(cookie: CartCookie, key: string): Promise<boolean> {
     let session = await api.getPaymentSession(cookie, stored.session_id);
     // The shopper may have paid and come back with the browser's Back button.
     if (session.status === "pending") {
-      session = await api.completePaymentSession({ ...cookie, idempotencyKey: `${key}:recheck` }, session.id, {});
+      session = await paymentCall(api.completePaymentSession({ ...cookie, idempotencyKey: `${key}:recheck` }, session.id, {}));
     }
     return session.status === "processing" || session.status === "completed";
   } catch (error) {
@@ -174,11 +186,11 @@ async function paying(cookie: CartCookie, key: string): Promise<boolean> {
 
 async function openSession(cookie: CartCookie, methodId: string, expectedTotal: string, key: string): Promise<ActionResult<Placed>> {
   const { siteUrl, devPaymentOrigin } = getConfig();
-  const session = await storeClient().createPaymentSession(
+  const session = await paymentCall(storeClient().createPaymentSession(
     { ...cookie, idempotencyKey: `${key}:session` },
     methodId,
     `${siteUrl}${confirmPath(cookie.id)}`,
-  );
+  ));
   if (toMinor(session.amount) !== toMinor(expectedTotal)) return fail("cart_changed");
   if (session.status === "processing" || session.status === "completed") {
     await writePayment({ cart_id: cookie.id, session_id: session.id, key });
@@ -231,7 +243,7 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
           details: { requirements: [{ code: "payment_method_unavailable", step: "payment" }] },
         });
         if (isHosted(method)) return openSession(cookie, method.id, expectedTotal, submissionKey);
-        await api.createPayment({ ...cookie, idempotencyKey: `${submissionKey}:payment` }, paymentMethodId);
+        await paymentCall(api.createPayment({ ...cookie, idempotencyKey: `${submissionKey}:payment` }, paymentMethodId));
       }
     }
 
@@ -265,53 +277,64 @@ export async function confirmPayment(input: z.input<typeof confirmation>): Promi
     if (placed) return result({ state: "placed", orderId: placed.id });
     const cookie = await ownCart(cartId);
     if (!cookie) return fail("cart_mismatch");
-    const api = storeClient();
-    const cart = await api.getCart(cookie);
+    const cart = await storeClient().getCart(cookie);
     if (cart.completed_at && cart.order_id) return result({ state: "placed", orderId: await record(cookie, cart.order_id) });
     if (paymentState(cart.payments) === "unknown") return result({ state: "unknown" });
 
     const stored = await readPayment();
-    const key = retryKey ?? (stored?.cart_id === cartId && stored.session_id === sessionId ? stored.key : sessionId);
-    let session: PaymentSession;
-    try {
-      // Each check asks the provider anew; a replayed answer would hide a later settlement.
-      session = await api.completePaymentSession({ ...cookie, idempotencyKey: `${crypto.randomUUID()}:confirm` }, sessionId, clientData);
-    } catch (error) {
-      const code = codeOf(error);
-      if (code === "provider_outcome_unknown") return result({ state: "unknown" });
-      if (code === "not_found") return result({ state: "missing" });
-      if (code !== "session_not_open") throw error;
-      session = await api.getPaymentSession(cookie, sessionId);
-      if (session.status === "pending" || session.status === "processing") return result({ state: "failed", code });
+    const kept = stored?.cart_id === cartId ? stored : undefined;
+    const confirm = (id: string, data: Record<string, string>) =>
+      confirmSession(cookie, id, data, retryKey ?? (kept?.session_id === id ? kept.key : id));
+    const outcome = await confirm(sessionId, clientData);
+    // The URL may name a stale or foreign session while the one this browser opened was paid.
+    if (kept && kept.session_id !== sessionId && (outcome.state === "failed" || outcome.state === "missing")) {
+      const fallback = await confirm(kept.session_id, {});
+      if (fallback.state !== "missing") return result(fallback);
     }
-
-    if (session.payment?.outcome_unknown) return result({ state: "unknown" });
-    switch (session.status) {
-      case "processing":
-        return result({ state: "processing" });
-      case "pending":
-        // Stripe leaves a session open when the shopper cancels on its page.
-        return result({ state: "failed", code: "canceled" });
-      case "canceled":
-        return result({ state: "failed", code: session.order_id || session.payment ? "returned" : "canceled" });
-      case "completed":
-        break;
-      default:
-        return result({ state: "failed", code: ["failed", "expired"].includes(session.status) ? session.status : "failed" });
-    }
-
-    try {
-      const orderId = await completeOnce(cookie, key, session.amount);
-      return result({ state: "placed", orderId });
-    } catch (error) {
-      if (codeOf(error) === "provider_outcome_unknown") return result({ state: "unknown" });
-      const now = await api.getCart(cookie);
-      if (now.completed_at && now.order_id) return result({ state: "placed", orderId: await record(cookie, now.order_id) });
-      if (paymentState(now.payments) === "unknown") return result({ state: "unknown" });
-      if ((await api.getPaymentSession(cookie, sessionId)).status !== "completed") return result({ state: "failed", code: "returned" });
-      throw error;
-    }
+    return result(outcome);
   });
+}
+
+async function confirmSession(cookie: CartCookie, sessionId: string, clientData: Record<string, string>, key: string): Promise<Confirmation> {
+  const api = storeClient();
+  let session: PaymentSession;
+  try {
+    // Each check asks the provider anew; a replayed answer would hide a later settlement.
+    session = await api.completePaymentSession({ ...cookie, idempotencyKey: `${crypto.randomUUID()}:confirm` }, sessionId, clientData);
+  } catch (error) {
+    const code = codeOf(error);
+    if (code === "provider_outcome_unknown") return { state: "unknown" };
+    if (code === "not_found") return { state: "missing" };
+    if (code !== "session_not_open") throw error;
+    session = await api.getPaymentSession(cookie, sessionId);
+    if (session.status === "pending" || session.status === "processing") return { state: "failed", code };
+  }
+
+  if (session.payment?.outcome_unknown) return { state: "unknown" };
+  switch (session.status) {
+    case "processing":
+      return { state: "processing" };
+    case "pending":
+      // Stripe leaves a session open when the shopper cancels on its page.
+      return { state: "failed", code: "canceled" };
+    case "canceled":
+      return { state: "failed", code: session.order_id || session.payment ? "returned" : "canceled" };
+    case "completed":
+      break;
+    default:
+      return { state: "failed", code: ["failed", "expired"].includes(session.status) ? session.status : "failed" };
+  }
+
+  try {
+    return { state: "placed", orderId: await completeOnce(cookie, key, session.amount) };
+  } catch (error) {
+    if (codeOf(error) === "provider_outcome_unknown") return { state: "unknown" };
+    const now = await api.getCart(cookie);
+    if (now.completed_at && now.order_id) return { state: "placed", orderId: await record(cookie, now.order_id) };
+    if (paymentState(now.payments) === "unknown") return { state: "unknown" };
+    if ((await api.getPaymentSession(cookie, sessionId)).status !== "completed") return { state: "failed", code: "returned" };
+    throw error;
+  }
 }
 
 export async function cancelOrder(orderId: string): Promise<ActionResult<Order>> {

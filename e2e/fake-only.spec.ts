@@ -285,3 +285,40 @@ test("shows the payment return error when the store is down", async ({ page }) =
   await page.getByRole("button", { name: "Retry page" }).click();
   await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 30_000 });
 });
+
+for (const [name, query] of [["malformed", "nope"], ["foreign", "00000000-0000-4000-8000-000000000000"]]) {
+  test(`confirms the stored payment when the return URL has a ${name} session`, async ({ page }) => {
+    const { cartId } = await openCheckout(page);
+    await openPayment(page);
+    await control({ cart: cartId, session: "paid" });
+    await page.goto(`${shop}/confirm-payment/${cartId}?session=${query}`);
+    await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 30_000 });
+  });
+}
+
+test("sends checkout to confirmation once a hosted payment was taken", async ({ page }) => {
+  const { cartId } = await openCheckout(page);
+  await openPayment(page);
+  await control({ cart: cartId, settle: true });
+  await page.goto(`${shop}/checkout/${cartId}`);
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 30_000 });
+});
+
+test("labels offline methods by name and explains a payment provider outage", async ({ page }) => {
+  const { cartId } = await openCheckout(page);
+  try {
+    await control({ settings: { methods: "bank" } });
+    await page.reload();
+    await expect(page.getByRole("radio", { name: /^Bank transfer/ })).toBeVisible();
+    await expect(page.getByRole("radio", { name: /^Pay later/ })).toHaveCount(1);
+  } finally {
+    await control({ settings: { methods: null } });
+  }
+  await fillAddress(page);
+  await deliverySection(page).getByRole("radio").first().check();
+  await page.getByRole("radio", { name: /^Card/ }).check();
+  await control({ cart: cartId, providerDown: true });
+  await page.getByRole("button", { name: "Continue to payment" }).click();
+  await expect(page.getByText("The payment provider is unavailable right now. Try again shortly.")).toBeVisible({ timeout: 30_000 });
+  await expectNoOverflow(page);
+});

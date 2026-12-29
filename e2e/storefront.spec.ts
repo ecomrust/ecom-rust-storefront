@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyCode, expectTotalsAddUp, addFirstProduct, apiKey, apiUrl, cartToken, choosePayLater, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, openPayment, paymentFixture, shop, storeApi, test } from "./support";
+import { applyCode, expectTotalsAddUp, addFirstProduct, apiKey, apiUrl, cartToken, choosePayLater, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, openPayment, paymentFixture, paymentWebhook, shop, storeApi, test } from "./support";
 
 test("browses the catalog and shows the empty search state", async ({ page }, info) => {
   const store = await storeApi("/store");
@@ -313,6 +313,23 @@ test.describe("hosted payment", () => {
     expect(order.payments).toHaveLength(1);
   });
 
+  test("confirms a hosted payment from the return page without a webhook", async ({ page }) => {
+    const { cartId } = await openCheckout(page);
+    const { token } = await cartToken(page);
+    await openPayment(page);
+    await paymentWebhook(false);
+    try {
+      const confirmed = page.waitForRequest((r) => r.method() === "POST" && r.url().includes(`/confirm-payment/${cartId}`) && Boolean(r.postData()?.includes("sessionId")));
+      await page.locator("#pay").click();
+      await confirmed;
+      await expect(page.getByText("Keep this page for your order number. We received your payment.")).toBeVisible({ timeout: 45_000 });
+      const order = await storeApi(`/orders/${page.url().split("/").at(-1)}`, { token });
+      expect(order.payments).toHaveLength(1);
+    } finally {
+      await paymentWebhook(true);
+    }
+  });
+
   test("returns to checkout after a canceled payment", async ({ page }) => {
     const { cartId } = await openCheckout(page);
     await openPayment(page);
@@ -354,8 +371,13 @@ test.describe("hosted payment", () => {
     }).toPass({ timeout: 45_000 });
     await expect(page.getByText("Your payment is still being confirmed. Check again in a moment and do not pay twice.")).toBeVisible();
     await expectNoOverflow(page);
-    await again.click();
-    await expect(page.getByRole("button", { name: "Checking payment" })).toBeDisabled();
+    await again.focus();
+    await page.keyboard.press("Enter");
+    const checking = page.getByRole("button", { name: "Checking payment" });
+    await expect(checking).toBeDisabled();
+    await expect(checking).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(checking).toBeFocused();
     await page.goto(`${shop}/checkout/${cartId}`);
     await expect(page).toHaveURL(new RegExp(`/confirm-payment/${cartId}`));
   });

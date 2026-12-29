@@ -155,6 +155,12 @@ describe("hosted payment", () => {
     expect(state.payment).toBeUndefined();
   });
 
+  it("names an unavailable payment provider", async () => {
+    const api = hostedApi();
+    api.createPaymentSession.mockRejectedValueOnce(new StoreApiError(503, "provider_unavailable", ""));
+    expect(await placeOrder(input)).toMatchObject({ ok: false, error: { code: "payment_provider_unavailable" } });
+  });
+
   it("confirms a payment already under way instead of opening another", async () => {
     const api = hostedApi();
     state.payment = { cart_id: cartId, session_id: sessionId, key: submissionKey };
@@ -207,6 +213,22 @@ describe("confirmPayment", () => {
     expect(await confirmPayment(back)).toEqual({ ok: true, data: { state: "failed", code: "canceled" } });
     api.getPaymentSession.mockResolvedValue(session({ status: "pending" }));
     expect(await confirmPayment(back)).toEqual({ ok: true, data: { state: "failed", code: "session_not_open" } });
+  });
+
+  it("falls back to the stored session when the URL names another one", async () => {
+    const other = id(6);
+    for (const answer of [new StoreApiError(404, "not_found", ""), session({ id: other, status: "expired" })]) {
+      state.placed = [];
+      const api = paid();
+      api.completePaymentSession.mockImplementation(async (_auth, sid) => {
+        if (sid !== other) return session({ status: "completed" });
+        if (answer instanceof Error) throw answer;
+        return answer;
+      });
+      expect(await confirmPayment({ ...back, sessionId: other })).toEqual({ ok: true, data: { state: "placed", orderId } });
+      expect(api.completePaymentSession.mock.calls.map((call) => call[1])).toEqual([other, sessionId]);
+      expect(api.completeCart.mock.calls[0][0].idempotencyKey).toBe(`${submissionKey}:complete:0`);
+    }
   });
 
   it("reports a returned payment and an unknown outcome", async () => {
