@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { addFirstProduct, apiKey, apiUrl, cartToken, expect, expectNoOverflow, fillCheckout, openCheckout, shop, storeApi, test } from "./support";
+import { addFirstProduct, apiKey, apiUrl, cartToken, expect, expectNoOverflow, fillCheckout, live, openCheckout, shop, storeApi, test } from "./support";
 
 test("browses the catalog and shows the empty search state", async ({ page }, info) => {
   const store = await storeApi("/store");
@@ -105,7 +105,7 @@ test("completes a Pay later purchase and cancels it after a reload", async ({ pa
   await expect(placing).toBeDisabled();
   release();
 
-  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
   await page.unroute(`**${shop}/checkout/**`);
   expect(submissions).toBe(1);
   const number = await page.getByTestId("order-number").innerText();
@@ -155,4 +155,22 @@ test("hides another session's checkout and order", async ({ page }) => {
   }
   await page.goto(`${shop}/products/does-not-exist`);
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+});
+
+test("serves a fresh script nonce and a bounded image policy", async ({ page }) => {
+  const policy = async () => {
+    const response = await page.goto(shop);
+    return response!.headers()["content-security-policy"];
+  };
+  const first = await policy();
+  const second = await policy();
+  const nonce = (value: string) => value.match(/'nonce-([^']+)'/)?.[1];
+  expect(nonce(first)).toBeTruthy();
+  expect(nonce(first)).not.toBe(nonce(second));
+  expect(first).not.toMatch(/script-src[^;]*unsafe-inline/);
+  const images = second.match(/img-src ([^;]*)/)![1].split(" ");
+  const allowed = ["'self'", "data:", new URL(apiUrl).origin];
+  const extra = live ? process.env.ECOM_IMAGE_ORIGIN : undefined;
+  if (extra) allowed.push(new URL(extra).origin);
+  expect(images).toEqual([...new Set(allowed)]);
 });

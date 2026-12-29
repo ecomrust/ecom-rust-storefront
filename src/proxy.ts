@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getConfig } from "@/lib/config";
 import { defaultRegion, prefix } from "@/i18n/routing";
 
 export function proxy(request: NextRequest) {
@@ -13,19 +14,23 @@ export function proxy(request: NextRequest) {
     url.pathname = rest ? `${base}/${rest}` : base;
     return NextResponse.redirect(url);
   }
-  const response = NextResponse.next();
-  response.headers.set("Content-Security-Policy", csp());
+  const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
+  const policy = csp(nonce);
+  const headers = new Headers(request.headers);
+  // Next.js reads the nonce from this request header and applies it to its scripts.
+  headers.set("Content-Security-Policy", policy);
+  const response = NextResponse.next({ request: { headers } });
+  response.headers.set("Content-Security-Policy", policy);
   return response;
 }
 
-function csp() {
+function csp(nonce: string) {
   const dev = process.env.NODE_ENV === "development";
   return [
     "default-src 'self'",
-    `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}`,
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
-    // Product images are absolute URLs on the kernel's public_url, which need not match the configured API origin.
-    "img-src 'self' data: https: http:",
+    `img-src 'self' data: ${getConfig().imageOrigins.join(" ")}`,
     "connect-src 'self'",
     "font-src 'self'",
     "object-src 'none'",

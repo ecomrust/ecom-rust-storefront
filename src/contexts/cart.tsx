@@ -63,7 +63,7 @@ export function CartProvider({ initial, children }: { initial: Cart | null; chil
     setDrawerOpen: (open) => {
       setError(null);
       setDrawerOpen(open);
-      if (open && cart) {
+      if (open) {
         queue.current = queue.current.then(async () => {
           const result = await reloadCart().catch(() => undefined);
           if (result?.ok) setCart(result.data);

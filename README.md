@@ -13,7 +13,7 @@ npm ci
 npm run dev
 ```
 
-Open http://localhost:3001. `npm run build` does not need a reachable API. `npm start` requires `ECOM_COOKIE_SECRET`.
+Open http://localhost:3001. `npm run build` does not need a reachable API. `npm start` requires `ECOM_COOKIE_SECRET`. When the kernel `server.public_url` differs from `ECOM_API_URL`, set `ECOM_IMAGE_ORIGIN` to that origin so product images load.
 
 ## Layout
 

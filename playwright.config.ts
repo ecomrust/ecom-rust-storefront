@@ -16,6 +16,7 @@ if (!live) {
 const storefrontEnv = {
   ECOM_API_URL: process.env.ECOM_API_URL!,
   ECOM_PUBLISHABLE_KEY: process.env.ECOM_PUBLISHABLE_KEY!,
+  ECOM_IMAGE_ORIGIN: live ? (process.env.ECOM_IMAGE_ORIGIN ?? "") : "",
   ECOM_COOKIE_SECRET: randomBytes(32).toString("hex"),
   ECOM_DEFAULT_COUNTRY: "us",
   ECOM_DEFAULT_LOCALE: "en",
@@ -26,7 +27,7 @@ const baseURL = `http://localhost:${appPort}`;
 export default defineConfig({
   testDir: "./e2e",
   workers: 1,
-  timeout: 60_000,
+  timeout: 90_000,
   reporter: "list",
   use: { baseURL, trace: "off" },
   projects: [

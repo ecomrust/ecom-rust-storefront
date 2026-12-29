@@ -17,13 +17,13 @@ const now = () => new Date().toISOString();
 const list = (data) => ({ data, meta: { next_cursor: null, has_more: false } });
 
 class Failure extends Error {
-  constructor(status, code, details = {}) {
+  constructor(status, code, details = {}, fields = {}) {
     super(code);
-    Object.assign(this, { status, code, details });
+    Object.assign(this, { status, code, details, fields });
   }
 }
-const fail = (status, code, details) => {
-  throw new Failure(status, code, details);
+const fail = (status, code, details, fields) => {
+  throw new Failure(status, code, details, fields);
 };
 
 const apparel = { id: randomUUID(), name: "Apparel", permalink: "apparel", parent_id: null };
@@ -224,6 +224,7 @@ const routes = [
   ["GET", /^carts\/([^/]+)$/, ({ params: [id], token }) => cartJson(cartFor(id, token))],
   ["PATCH", /^carts\/([^/]+)$/, ({ params: [id], token, body }) => {
     const c = editable(cartFor(id, token));
+    if (body.email === "taken@example.com") fail(422, "validation_error", {}, { email: ["Email is already in use"] });
     if (body.email) c.email = body.email.toLowerCase();
     if (body.shipping_address) {
       if (!body.shipping_address.city || body.shipping_address.country_code?.length !== 2) fail(422, "validation_error");
@@ -331,7 +332,7 @@ createServer(async (req, res) => {
   } catch (error) {
     if (!(error instanceof Failure)) console.error(error);
     status = error.status ?? 500;
-    payload = { error: { code: error.code ?? "internal_error", message: error.message, details: error.details ?? {}, fields: {} } };
+    payload = { error: { code: error.code ?? "internal_error", message: error.message, details: error.details ?? {}, fields: error.fields ?? {} } };
   }
   const frozen = JSON.parse(JSON.stringify(payload));
   if (slot && status < 500) replays.set(slot, { print, status, body: frozen });

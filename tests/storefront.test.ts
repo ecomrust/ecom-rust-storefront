@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { Cart, Payment, ProductDetail } from "@ecom/sdk/types";
+import type { Cart, Payment, PaymentMethod, ProductDetail } from "@ecom/sdk/types";
 import { errorCopy, messagesFor } from "@/i18n";
 import { sign, verify } from "@/lib/api/cookies";
-import { addressErrors, type AddressForm } from "@/lib/checkout/input";
-import { openRequirements, paymentState, sectionFor } from "@/lib/checkout/requirements";
+import { addressErrors, cartValues, serverFieldErrors, unsavedSections, type AddressForm } from "@/lib/checkout/input";
+import { offlineMethod, openRequirements, paymentState, sectionFor } from "@/lib/checkout/requirements";
 import { parseConfig } from "@/lib/config";
 import { toClientCart } from "@/lib/data/cart";
 import { parseListingParams, listingQuery } from "@/lib/utils/listing";
@@ -38,6 +38,9 @@ describe("cookies and config", () => {
   it("names missing variables and requires a production cookie secret", () => {
     expect(() => parseConfig({})).toThrow(/ECOM_API_URL, ECOM_PUBLISHABLE_KEY/);
     expect(() => parseConfig({ ECOM_API_URL: "http://k", ECOM_PUBLISHABLE_KEY: "pk", NODE_ENV: "production" })).toThrow(/ECOM_COOKIE_SECRET/);
+    const env = { ECOM_API_URL: "http://k", ECOM_PUBLISHABLE_KEY: "pk", ECOM_COOKIE_SECRET: secret };
+    expect(parseConfig(env).imageOrigins).toEqual(["http://k"]);
+    expect(parseConfig({ ...env, ECOM_IMAGE_ORIGIN: "https://img.test/files" }).imageOrigins).toEqual(["http://k", "https://img.test"]);
   });
 
   it("never sends the cart token to the client", () => {
@@ -65,6 +68,20 @@ describe("checkout", () => {
     expect(paymentState([{ status: "pending", outcome_unknown: false } as Payment])).toBeUndefined();
   });
 
+  it("compares form values with what the kernel stores", () => {
+    const cart = { email: "a@b.co", delivery_method_id: "d", shipping_address: { id: "x", city: "C", country_code: "US", address2: null } } as unknown as Cart;
+    const values = cartValues(cart);
+    expect(unsavedSections(cart, { ...values, email: " A@B.co " })).toEqual([]);
+    expect(unsavedSections(cart, { ...values, address: { ...values.address, postal_code: "2" }, delivery: "e" })).toEqual(["address", "delivery"]);
+    expect(serverFieldErrors({ "shipping_address.city": ["is invalid"], other: ["x"] })).toEqual({ city: "is invalid" });
+  });
+
+  it("offers only the offline adapter", () => {
+    const method = (id: string, storefront_adapter: string | null) => ({ id, storefront_adapter, session_required: false, source_required: false }) as PaymentMethod;
+    expect(offlineMethod([method("a", null), method("b", "offline")])?.id).toBe("b");
+    expect(offlineMethod([method("a", null)])).toBeUndefined();
+  });
+
   it("validates addresses", () => {
     const address: AddressForm = { first_name: "A", last_name: "B", address1: "1", address2: "", city: "C", state_code: "", postal_code: "1", country_code: "US" };
     expect(addressErrors(address)).toEqual({});
@@ -87,5 +104,14 @@ describe("variants", () => {
     expect(second?.id).toBe("2");
     expect(purchasable(first)).toBe(true);
     expect(purchasable(second)).toBe(false);
+  });
+
+  it("reaches every variant of a sparse matrix", () => {
+    const color = { id: "c", name: "color", label: "Color", values: [{ id: "r", name: "r", label: "R" }, { id: "u", name: "u", label: "U" }] };
+    const red = { ...variant("1", "a", "5.00"), option_value_ids: ["a", "r"] };
+    const blue = { ...variant("2", "b", "5.00"), option_value_ids: ["b", "u"] };
+    const sparse = { option_types: [size, color], variants: [red, blue] } as unknown as ProductDetail;
+    expect(variantWith(sparse, red, size, "b")?.id).toBe("2");
+    expect(variantWith(sparse, blue, color, "r")?.id).toBe("1");
   });
 });

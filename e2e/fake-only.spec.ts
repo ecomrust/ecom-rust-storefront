@@ -47,7 +47,6 @@ test("maps checkout failures", async ({ page }) => {
   await expect(page.getByText("Checkout is incomplete. Fill the missing fields listed above and place the order again.")).toBeVisible();
   await expect(page.getByRole("listitem").filter({ hasText: /^Shipping address$/ })).toBeVisible();
 
-  await page.getByLabel("City", { exact: true }).fill("Dallas");
   await expect(place).toBeEnabled();
   await control({ cart: cartId, outcome: "out_of_stock" });
   await place.click();
@@ -71,4 +70,18 @@ test("holds checkout while totals update", async ({ page }) => {
   await control({ cart: cartId, stale: true });
   await page.reload();
   await expect(page.getByRole("button", { name: "Updating totals" })).toBeDisabled();
+});
+
+test("shows kernel field errors on the matching checkout input", async ({ page }) => {
+  await openCheckout(page);
+  await fillCheckout(page);
+  const email = page.getByLabel("Email", { exact: true });
+  await email.fill("taken@example.com");
+  await email.blur();
+  await expect(email).toHaveAttribute("aria-invalid", "true");
+  await expect(email).toHaveAccessibleDescription("Email is already in use");
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByRole("button", { name: "Place order" })).toBeEnabled();
+  await expect(email).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
 });

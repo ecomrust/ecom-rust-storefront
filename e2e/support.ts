@@ -51,6 +51,9 @@ export const test = base.extend<{ traffic: Seen }>({
         );
       });
       page.on("pageerror", (error) => problems.push(error.message));
+      await page.context().addInitScript(() => {
+        document.addEventListener("securitypolicyviolation", (e) => console.error(`Content Security Policy: ${e.violatedDirective} ${e.blockedURI}`));
+      });
       page.on("console", (message) => {
         if (message.type() === "error" && /Content Security Policy|hydrat/i.test(message.text())) problems.push(message.text());
       });

@@ -38,6 +38,4 @@ export function paymentState(payments: Payment[]): "unknown" | "processing" | un
 
 /** Only the bundled offline adapter is offered. */
 export const offlineMethod = (methods: PaymentMethod[]) =>
-  methods.find(
-    (m) => !m.session_required && !m.source_required && (m.storefront_adapter === "offline" || m.storefront_adapter === null),
-  );
+  methods.find((m) => !m.session_required && !m.source_required && m.storefront_adapter === "offline");

@@ -6,8 +6,8 @@ import { StoreApiError, type Cart, type Order } from "@ecom/sdk";
 import { storeClient } from "@/lib/api/client";
 import { readCart, readPlaced, recordPlaced, type CartCookie } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
-import { openRequirements, paymentState } from "@/lib/checkout/requirements";
-import { emailValid } from "@/lib/checkout/input";
+import { offlineMethod, openRequirements, paymentState } from "@/lib/checkout/requirements";
+import { cleanAddress, emailValid, unsavedSections } from "@/lib/checkout/input";
 import { purchaseToken, toClientCart } from "@/lib/data/cart";
 import { UUID } from "@/lib/utils/ids";
 import { toMinor } from "@/lib/utils/money";
@@ -17,21 +17,21 @@ const id = z.string().regex(UUID);
 const text = z.string().trim().max(200);
 const required = text.min(1);
 
+const addressSchema = z.strictObject({
+  first_name: required,
+  last_name: required,
+  address1: required,
+  address2: text.optional(),
+  city: required,
+  state_code: text.optional(),
+  postal_code: required,
+  country_code: z.string().trim().regex(/^[a-z]{2}$/i).toUpperCase(),
+});
+
 const patchSchema = z.strictObject({
   email: z.string().trim().refine(emailValid).optional(),
   delivery_method_id: id.optional(),
-  shipping_address: z
-    .strictObject({
-      first_name: required,
-      last_name: required,
-      address1: required,
-      address2: text.optional(),
-      city: required,
-      state_code: text.optional(),
-      postal_code: required,
-      country_code: z.string().trim().regex(/^[a-z]{2}$/i).toUpperCase(),
-    })
-    .optional(),
+  shipping_address: addressSchema.optional(),
 });
 
 export type CheckoutPatch = z.input<typeof patchSchema>;
@@ -61,6 +61,11 @@ export async function reloadCheckout(cartId: string): Promise<ActionResult<Cart>
 
 const placement = z.strictObject({
   cartId: id,
+  expected: z.strictObject({
+    email: z.string().max(254),
+    shipping_address: addressSchema,
+    delivery_method_id: id,
+  }),
   paymentMethodId: id.optional(),
   expectedTotal: z.string().regex(/^\d+(\.\d+)?$/),
   submissionKey: id,
@@ -72,7 +77,7 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
   return run(async () => {
     const parsed = placement.safeParse(input);
     if (!parsed.success) return fail("validation_error");
-    const { cartId, paymentMethodId, expectedTotal, submissionKey } = parsed.data;
+    const { cartId, expected, paymentMethodId, expectedTotal, submissionKey } = parsed.data;
 
     // A repeated submission opens the order it already placed.
     const placed = (await readPlaced()).find((entry) => entry.cart_id === cartId);
@@ -93,12 +98,19 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
     if (paymentState(cart.payments) === "unknown") return fail("provider_outcome_unknown");
 
     if (!settled(cart) && paymentState(cart.payments) !== "processing") {
+      // Complete only the details the shopper saw on the form.
+      const shown = { email: expected.email, address: cleanAddress(expected.shipping_address), delivery: expected.delivery_method_id };
+      if (unsavedSections(cart, shown).length) return fail("checkout_unsaved");
       if (toMinor(cart.total) !== toMinor(expectedTotal)) return fail("cart_changed");
       const open = openRequirements(cart);
       if (open.length) return fail("checkout_incomplete", "checkout_incomplete", { details: { requirements: open } });
       if (toMinor(cart.total) > 0n) {
         if (!paymentMethodId) return fail("checkout_incomplete", "checkout_incomplete", {
           details: { requirements: [{ code: "payment_required", step: "payment" }] },
+        });
+        const offline = offlineMethod((await api.listPaymentMethods(cookie)).data);
+        if (offline?.id !== paymentMethodId) return fail("checkout_incomplete", "checkout_incomplete", {
+          details: { requirements: [{ code: "payment_method_unavailable", step: "payment" }] },
         });
         await api.createPayment({ ...cookie, idempotencyKey: `${submissionKey}:payment` }, paymentMethodId);
       }

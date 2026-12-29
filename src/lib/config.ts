@@ -8,12 +8,14 @@ const schema = z.object({
   ECOM_API_URL: origin,
   ECOM_PUBLISHABLE_KEY: z.string().min(1),
   ECOM_COOKIE_SECRET: z.string().min(32).optional(),
+  ECOM_IMAGE_ORIGIN: origin.optional(),
 });
 
 export interface Config {
   apiUrl: string;
   apiKey: string;
   cookieSecret: string;
+  imageOrigins: string[];
 }
 
 let cached: Config | undefined;
@@ -36,6 +38,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     apiUrl: config.ECOM_API_URL,
     apiKey: config.ECOM_PUBLISHABLE_KEY,
     cookieSecret,
+    imageOrigins: [...new Set([config.ECOM_API_URL, config.ECOM_IMAGE_ORIGIN].filter((o): o is string => Boolean(o)))],
   };
 }
 
