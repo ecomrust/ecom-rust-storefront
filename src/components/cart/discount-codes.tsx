@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Cart } from "@ecom/sdk/types";
 import { Banner, Button, Field } from "@/components/ui";
 import { ConfirmDialog } from "@/components/ui/dialog";
@@ -27,6 +27,14 @@ export function DiscountCodes({ cart, write, disabled }: { cart: Cart; write: Co
   const [removing, setRemoving] = useState<string | null>(null);
   const running = useRef(false);
   const input = useRef<HTMLDivElement>(null);
+  const refocus = useRef(false);
+
+  // Runs after the confirmation dialog has closed and returned focus.
+  useEffect(() => {
+    if (removing !== null || !refocus.current) return;
+    refocus.current = false;
+    input.current?.querySelector("input")?.focus();
+  }, [removing]);
 
   // Leave focus where the shopper moved it while the request ran.
   const focusInput = () =>
@@ -59,7 +67,7 @@ export function DiscountCodes({ cart, write, disabled }: { cart: Cart; write: Co
     } else if (result.ok) {
       setStatus(t.codes.removed);
       // The removed row took its button with it.
-      focusInput();
+      refocus.current = true;
     } else setRemoveError(copy(result.error.code, t.codes.removeError));
   }
 

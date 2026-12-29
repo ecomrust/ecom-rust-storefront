@@ -4,14 +4,19 @@ import { CheckoutForm } from "@/components/checkout/checkout-form";
 import { messagesFor } from "@/i18n";
 import { routeParams, type Region } from "@/i18n/routing";
 import { storeClient } from "@/lib/api/client";
-import { readCart, readPlaced } from "@/lib/api/cookies";
-import { offlineMethod } from "@/lib/checkout/requirements";
+import { StoreApiError } from "@ecom/sdk";
+import { readCart, readPayment, readPlaced } from "@/lib/api/cookies";
+import { offeredMethods } from "@/lib/checkout/requirements";
+import { getConfig } from "@/lib/config";
 import { toClientCart } from "@/lib/data/cart";
 import { orNotFound } from "@/lib/data/catalog";
 
 export const metadata = { title: "Checkout", robots: { index: false } };
 
-export default async function Checkout({ params }: { params: Promise<Region & { id: string }> }) {
+export default async function Checkout({ params, searchParams }: {
+  params: Promise<Region & { id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { base, country, locale, id } = await routeParams(params);
   const t = messagesFor(locale);
   const placed = (await readPlaced()).find((entry) => entry.cart_id === id);
@@ -23,7 +28,24 @@ export default async function Checkout({ params }: { params: Promise<Region & { 
   const cart = toClientCart(await orNotFound(api.getCart(cookie)));
   if (cart.completed_at && cart.order_id) redirect(`${base}/order-placed/${cart.order_id}`);
   if (!cart.items.length) redirect(`${base}/cart`);
-  const payments = await api.listPaymentMethods(cookie);
+  const stored = await readPayment();
+  if (stored?.cart_id === id) {
+    const session = await api.getPaymentSession(cookie, stored.session_id).catch((error) => {
+      if (error instanceof StoreApiError && error.status === 404) return undefined;
+      throw error;
+    });
+    if (session?.status === "processing" || session?.status === "completed") redirect(`${base}/confirm-payment/${id}`);
+  }
+  const payments = await api.listPaymentMethods(cookie).then(
+    ({ data }) => offeredMethods(data, Boolean(getConfig().siteUrl)),
+    (error) => {
+      if (error instanceof StoreApiError) return undefined;
+      throw error;
+    },
+  );
+  // Only a known code changes the copy; the query value itself is never shown.
+  const { payment_error } = await searchParams;
+  const paymentError = payment_error === undefined ? undefined : payment_error === "returned" ? "returned" : "failed";
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6">
@@ -33,7 +55,7 @@ export default async function Checkout({ params }: { params: Promise<Region & { 
         </Link>
         <h1>{t.checkout.title}</h1>
       </div>
-      <CheckoutForm initial={cart} paymentMethod={offlineMethod(payments.data)} country={country} />
+      <CheckoutForm initial={cart} paymentMethods={payments} paymentError={paymentError} country={country} />
     </div>
   );
 }

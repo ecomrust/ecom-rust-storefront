@@ -218,6 +218,21 @@ export interface PaymentMethod {
   storefront_adapter: string | null;
 }
 
+export interface PaymentSession {
+  id: string;
+  status: string;
+  amount: Decimal;
+  currency: string;
+  payment_method_id: string;
+  cart_id: string;
+  order_id: string | null;
+  external_id: string | null;
+  client_data: { redirect_url?: string } & Record<string, unknown>;
+  expires_at: string | null;
+  failure_kind: string | null;
+  payment: Payment | null;
+}
+
 export interface Order extends Totals {
   id: string;
   number: string;

@@ -1,4 +1,4 @@
-import { cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, storeApi, test } from "./support";
+import { choosePayLater, cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, openPayment, shop, storeApi, test } from "./support";
 
 test.skip(live, "needs the contract fake's controls");
 
@@ -96,6 +96,7 @@ test("asks for a new delivery rate when the offered rates changed", async ({ pag
   await expect(page.getByText("Delivery options changed. Choose a delivery rate again.")).toBeVisible();
   await expect(express).not.toBeChecked();
   await express.check();
+  await choosePayLater(page);
   await expect(page.getByRole("button", { name: "Place order" })).toBeEnabled();
 });
 
@@ -203,6 +204,7 @@ test("keeps the form and its input through a kernel outage", async ({ page }) =>
   await control({ cart: id, down: false });
 
   await page.reload();
+  await choosePayLater(page);
   await expect(place).toBeEnabled();
   await control({ cart: id, down: true });
   await applyCode(page, "SAVE10");
@@ -210,4 +212,113 @@ test("keeps the form and its input through a kernel outage", async ({ page }) =>
   await expect(broken).toHaveCount(0);
   await expect(code).toHaveValue("SAVE10");
   await expect(first).toHaveValue("Ada");
+});
+
+test("reports returned and unknown hosted payments", async ({ page }) => {
+  const { cartId } = await openCheckout(page);
+  await openPayment(page);
+  await control({ cart: cartId, outcome: "returned" });
+  await page.locator("#pay").click();
+  await expect(page.getByText("Your payment was returned. Review your cart and try again.")).toBeVisible({ timeout: 30_000 });
+  await expectNoOverflow(page);
+
+  await page.getByRole("radio", { name: /^Card/ }).check();
+  await page.getByRole("button", { name: "Continue to payment" }).click();
+  await control({ cart: cartId, outcome: "provider_outcome_unknown" });
+  await page.locator("#pay").click();
+  const unknown = page.getByText("Payment outcome is unknown. Do not retry. Staff will confirm the payment on the order.");
+  await expect(unknown).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Check payment again" })).toHaveCount(0);
+  await page.reload();
+  await expect(unknown).toBeVisible();
+  await expectNoOverflow(page);
+});
+
+test("retries a confirmation that failed", async ({ page }) => {
+  const { cartId } = await openCheckout(page);
+  await openPayment(page);
+  await control({ cart: cartId, outcome: "out_of_stock" });
+  await page.locator("#pay").click();
+  await expect(page.getByText("Could not confirm your payment. Check the payment again before paying a second time.")).toBeVisible({ timeout: 30_000 });
+  await expectNoOverflow(page);
+  await page.getByRole("button", { name: "Check payment again" }).click();
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 30_000 });
+
+  await page.goto(`${shop}/confirm-payment/${cartId}`);
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible();
+});
+
+test("confirms a settled hosted payment found through the payment cookie", async ({ page }) => {
+  const { cartId } = await openCheckout(page);
+  await openPayment(page);
+  await control({ cart: cartId, session: "paid" });
+  await page.goto(`${shop}/confirm-payment/${cartId}`);
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 30_000 });
+});
+
+test("shows empty and failed payment method lists", async ({ page }) => {
+  await openCheckout(page);
+  try {
+    await control({ settings: { methods: "none" } });
+    await page.reload();
+    await expect(page.getByText("No payment methods are available")).toBeVisible();
+    await control({ settings: { methods: "down" } });
+    await page.reload();
+    await expect(page.getByText("Could not load payment methods. Retry to continue checkout.")).toBeVisible();
+    await expectNoOverflow(page);
+    await control({ settings: { methods: null } });
+    await page.getByRole("button", { name: "Retry payment methods" }).click();
+    await expect(page.getByRole("radio", { name: /^Card/ })).toBeVisible();
+  } finally {
+    await control({ settings: { methods: null } });
+  }
+});
+
+test("shows the payment return error when the store is down", async ({ page }) => {
+  const { cartId } = await openCheckout(page);
+  await openPayment(page);
+  await control({ cart: cartId, down: true });
+  await page.locator("#pay").click();
+  await expect(page.getByText("Could not confirm your payment. Check the payment again before paying a second time.")).toBeVisible({ timeout: 30_000 });
+  await expectNoOverflow(page);
+  await control({ cart: cartId, down: false });
+  await page.getByRole("button", { name: "Retry page" }).click();
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 30_000 });
+});
+
+for (const [name, query] of [["malformed", "nope"], ["foreign", "00000000-0000-4000-8000-000000000000"]]) {
+  test(`confirms the stored payment when the return URL has a ${name} session`, async ({ page }) => {
+    const { cartId } = await openCheckout(page);
+    await openPayment(page);
+    await control({ cart: cartId, session: "paid" });
+    await page.goto(`${shop}/confirm-payment/${cartId}?session=${query}`);
+    await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 30_000 });
+  });
+}
+
+test("sends checkout to confirmation once a hosted payment was taken", async ({ page }) => {
+  const { cartId } = await openCheckout(page);
+  await openPayment(page);
+  await control({ cart: cartId, settle: true });
+  await page.goto(`${shop}/checkout/${cartId}`);
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 30_000 });
+});
+
+test("labels offline methods by name and explains a payment provider outage", async ({ page }) => {
+  const { cartId } = await openCheckout(page);
+  try {
+    await control({ settings: { methods: "bank" } });
+    await page.reload();
+    await expect(page.getByRole("radio", { name: /^Bank transfer/ })).toBeVisible();
+    await expect(page.getByRole("radio", { name: /^Pay later/ })).toHaveCount(1);
+  } finally {
+    await control({ settings: { methods: null } });
+  }
+  await fillAddress(page);
+  await deliverySection(page).getByRole("radio").first().check();
+  await page.getByRole("radio", { name: /^Card/ }).check();
+  await control({ cart: cartId, providerDown: true });
+  await page.getByRole("button", { name: "Continue to payment" }).click();
+  await expect(page.getByText("The payment provider is unavailable right now. Try again shortly.")).toBeVisible({ timeout: 30_000 });
+  await expectNoOverflow(page);
 });

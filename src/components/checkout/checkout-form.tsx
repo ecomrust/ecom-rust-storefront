@@ -31,7 +31,7 @@ import {
   type CheckoutValues,
   type SavedSection,
 } from "@/lib/checkout/input";
-import { cartProblems, openRequirements, paymentState, sectionFor, type CheckoutSection } from "@/lib/checkout/requirements";
+import { cartProblems, isHosted, openRequirements, paymentState, sectionFor, type CheckoutSection } from "@/lib/checkout/requirements";
 import { formatMoney, isZero, toMinor } from "@/lib/utils/money";
 import type { ActionError, ActionResult } from "@/types/action";
 
@@ -79,11 +79,14 @@ function addressForm(cart: Cart, country: string): AddressForm {
 
 export function CheckoutForm({
   initial,
-  paymentMethod,
+  paymentMethods,
+  paymentError,
   country,
 }: {
   initial: Cart;
-  paymentMethod?: PaymentMethod;
+  /** Undefined when the methods could not be loaded. */
+  paymentMethods?: PaymentMethod[];
+  paymentError?: "failed" | "returned";
   country: string;
 }) {
   const { base, locale, t } = useStore();
@@ -94,7 +97,8 @@ export function CheckoutForm({
     address: addressForm(initial, country),
     delivery: deliveryChoice(initial),
   }));
-  const [payWith, setPayWith] = useState(paymentMethod?.id ?? "");
+  const [chosenMethod, setPayWith] = useState("");
+  const payWith = chosenMethod || (paymentMethods?.length === 1 ? paymentMethods[0].id : "");
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(0);
   const [placing, setPlacing] = useState(false);
@@ -219,6 +223,17 @@ export function CheckoutForm({
   const owed = !isZero(cart.amount_due);
   const resuming = cart.payments.some((p) => p.status === "pending" || p.status === "completed");
   const fieldErrors = addressErrors(address);
+  const method = paymentMethods?.find((m) => m.id === payWith);
+  const hosted = owed && !resuming && method !== undefined && isHosted(method);
+
+  // Coming back from the payment page can restore this page as it was left.
+  useEffect(() => {
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted && busy.current) window.location.reload();
+    };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, []);
 
   // Save valid input shortly after typing.
   useEffect(() => {
@@ -297,7 +312,9 @@ export function CheckoutForm({
       }),
     );
     if (result.ok) {
-      router.replace(`${base}/order-placed/${result.data.orderId}`);
+      // The CSP limits form-action to this origin, so the payment page is opened by navigation.
+      if ("redirectUrl" in result.data) window.location.assign(result.data.redirectUrl);
+      else router.replace(`${base}/order-placed/${result.data.orderId}`);
       return;
     }
     // Only an unanswered submission may still have landed, so retry that one with the same key.
@@ -434,21 +451,47 @@ export function CheckoutForm({
             )}
           </Section>
           <Section title={t.checkout.payment}>
-            {!owed && !resuming ? (
-              <p role="status">{t.checkout.nothingToPay}</p>
-            ) : paymentMethod ? (
-              <Choice
-                name="payment"
-                checked={payWith === paymentMethod.id}
-                error={inputErrors.payment_method_id}
-                onSelect={() => setPayWith(paymentMethod.id)}
-                label={t.checkout.payLater}
-              >
-                <span className="text-label text-muted">{paymentMethod.description || t.checkout.payLaterHelp}</span>
-              </Choice>
-            ) : (
-              <p className="text-destructive">{t.checkout.noPayment}</p>
-            )}
+            <div className="flex flex-col gap-4">
+              {paymentError && <Banner>{t.payment[paymentError]}</Banner>}
+              {!owed && !resuming ? (
+                <p role="status">{t.checkout.nothingToPay}</p>
+              ) : !paymentMethods ? (
+                <>
+                  <Banner>{t.payment.loadError}</Banner>
+                  <Button className="self-start" onClick={() => router.refresh()}>{t.payment.retry}</Button>
+                </>
+              ) : paymentMethods.length ? (
+                <div className="flex flex-col gap-2">
+                  {paymentMethods.map((m) => (
+                    <Choice
+                      key={m.id}
+                      name="payment"
+                      checked={payWith === m.id}
+                      error={payWith === m.id ? inputErrors.payment_method_id : undefined}
+                      onSelect={() => {
+                        setPayWith(m.id);
+                        setError(null);
+                      }}
+                      label={m.name}
+                    >
+                      {isHosted(m) ? (
+                        <>
+                          {m.description && <span className="text-label wrap-anywhere text-muted">{m.description}</span>}
+                          <span className="text-label text-muted">{t.payment.hostedHelp}</span>
+                        </>
+                      ) : (
+                        <span className="text-label text-muted">{m.description || t.checkout.payLaterHelp}</span>
+                      )}
+                    </Choice>
+                  ))}
+                </div>
+              ) : (
+                <div role="status" className="flex flex-col gap-2">
+                  <p className="font-semibold">{t.empty.payment[0]}</p>
+                  <p className="text-muted">{t.empty.payment[1]}</p>
+                </div>
+              )}
+            </div>
           </Section>
         </fieldset>
 
@@ -484,7 +527,7 @@ export function CheckoutForm({
                 ))
               )}
               <Button type="submit" variant="primary" className="w-full" disabled={placing || !ready}>
-                {placing ? t.checkout.placing : cart.totals_stale ? t.totals.updating : t.checkout.place}
+                {placing ? (hosted ? t.payment.opening : t.checkout.placing) : cart.totals_stale ? t.totals.updating : hosted ? t.payment.continue : t.checkout.place}
               </Button>
               <p role="status" className="sr-only">
                 {saving ? t.checkout.saving : ""}
@@ -525,9 +568,9 @@ function Section({ title, busy, children }: { title: string; busy?: boolean; chi
 function Choice({ name, checked, error, onSelect, label, children }: { name: string; checked: boolean; error?: string; onSelect: () => void; label: string; children?: ReactNode }) {
   return (
     <label className={`flex min-h-11 cursor-pointer items-start gap-4 rounded-md border p-4 ${checked ? "border-foreground" : "border-border"}`}>
-      <input type="radio" name={name} checked={checked} onChange={onSelect} aria-invalid={error ? true : undefined} aria-describedby={error ? `${name}-error` : undefined} className="mt-1 size-4 shrink-0 accent-foreground" />
+      <input type="radio" name={name} autoComplete="off" checked={checked} onChange={onSelect} aria-invalid={error ? true : undefined} aria-describedby={error ? `${name}-error` : undefined} className="mt-1 size-4 shrink-0 accent-foreground" />
       <span className="flex min-w-0 flex-col gap-1">
-        <span className="font-semibold">{label}</span>
+        <span className="font-semibold wrap-anywhere">{label}</span>
         {children}
         {error && (
           <span id={`${name}-error`} className="text-label text-destructive">

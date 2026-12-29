@@ -1,5 +1,5 @@
 // Runs the storefront browser tests against a private ecom kernel on a temporary SQLite database.
-// Usage: ECOM_BIN=/path/to/ecom node e2e/live-run.mjs [playwright args]
+// Usage: ECOM_BIN=/path/to/ecom [STRIPE_MOCK_BIN=/path/to/stripe-mock] node e2e/live-run.mjs [playwright args]
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -26,6 +26,7 @@ const freePort = () =>
 const dir = mkdtempSync(join(tmpdir(), "ecom-storefront-e2e-"));
 const port = await freePort();
 const origin = `http://127.0.0.1:${port}`;
+const appPort = process.env.E2E_PORT || String(await freePort());
 const database = `sqlite://${dir}/ecom.sqlite?mode=rwc`;
 const env = {
   ...process.env,
@@ -36,6 +37,12 @@ const env = {
   ECOM_SERVER__PUBLIC_URL: origin,
   ECOM_FILES_ROOT: join(dir, "files"),
 };
+const mockBin = process.env.STRIPE_MOCK_BIN;
+const mockAddr = mockBin && `127.0.0.1:${await freePort()}`;
+const mockOrigin = mockBin ? `http://${mockAddr}` : "";
+const secretKey = `sk_test_${randomBytes(12).toString("hex")}`;
+const webhookSecret = `whsec_${randomBytes(12).toString("hex")}`;
+if (mockBin) env.ECOM_PLUGINS__DEV_HTTP_OVERRIDES = `api.stripe.com=${mockOrigin}`;
 
 function cli(...args) {
   const run = spawnSync(resolve(bin), args, { cwd: dir, env, encoding: "utf8" });
@@ -44,17 +51,24 @@ function cli(...args) {
 }
 
 let kernel;
+let mock;
+let webhookUrl = "";
 let tests;
 let log = "";
 
-async function stop() {
-  if (kernel && kernel.exitCode === null && kernel.signalCode === null) {
-    const gone = new Promise((done) => kernel.once("exit", done));
-    kernel.kill("SIGTERM");
-    const timer = setTimeout(() => kernel.kill("SIGKILL"), 5000);
+async function halt(child) {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const gone = new Promise((done) => child.once("exit", done));
+    child.kill("SIGTERM");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
     await gone;
     clearTimeout(timer);
   }
+}
+
+async function stop() {
+  await halt(kernel);
+  await halt(mock);
   rmSync(dir, { recursive: true, force: true });
 }
 
@@ -104,6 +118,9 @@ async function seed(setup_token) {
   const staff = { ...bearer, "x-ecom-store-id": me.stores[0].id };
   const admin = (method, path, body) => api(method, `/admin${path}`, staff, body);
 
+  const { lock_version } = await admin("GET", "/store");
+  await admin("PATCH", "/store", { storefront_url: `http://localhost:${appPort}`, lock_version });
+
   const category = await admin("POST", "/categories", { name: "Apparel" });
   const product = await admin("POST", "/products", {
     name: "Linen Shirt",
@@ -148,6 +165,16 @@ async function seed(setup_token) {
   // Only Texas addresses are taxed, so the other tests keep their totals.
   await admin("POST", "/tax_rates", { name: "Sales", rate: "0.1", country_code: "US", state_code: "TX", show_rate_in_label: true });
 
+  if (mockBin) {
+    const card = await admin("POST", "/payment_methods", {
+      provider: "ecom.stripe:checkout", name: "Card", active: true,
+      secrets: { secret_key: secretKey, webhook_secret: webhookSecret },
+    });
+    webhookUrl = card.webhook_url;
+    const hook = await fetch(`${mockOrigin}/mock/webhook`, { method: "POST", body: new URLSearchParams({ url: webhookUrl }) });
+    if (!hook.ok) throw new Error(`stripe mock webhook setup answered ${hook.status}`);
+  }
+
   // Only a server-side key may forward the shopper's address.
   const key = cli("api-keys", "create", "--name", "storefront", "--kind", "publishable", "--server-side").match(/pk_\S+/)?.[0];
   if (!key) throw new Error("ecom api-keys create printed no publishable key");
@@ -159,6 +186,18 @@ async function seed(setup_token) {
 let code = 1;
 try {
   cli("migrate");
+  if (mockBin) {
+    mock = spawn(resolve(mockBin), [], {
+      cwd: dir,
+      stdio: "ignore",
+      env: { ...process.env, STRIPE_MOCK_ADDR: mockAddr, STRIPE_MOCK_SECRET_KEY: secretKey, STRIPE_MOCK_WEBHOOK_SECRET: webhookSecret, STRIPE_MOCK_WEBHOOK_URL: "" },
+    });
+    for (let i = 0; !(await fetch(`${mockOrigin}/pay/none`).then(() => true, () => false)); i++) {
+      if (i > 100 || mock.exitCode !== null) throw new Error("stripe mock did not start");
+      await sleep(100);
+    }
+    cli("plugin", "install", "bundled:ecom.stripe");
+  }
   kernel = spawn(resolve(bin), ["server"], { cwd: dir, env });
   kernel.stdout.on("data", (chunk) => (log += chunk));
   kernel.stderr.on("data", (chunk) => (log += chunk));
@@ -171,11 +210,13 @@ try {
       ...process.env,
       E2E_LIVE: "1",
       E2E_DELIVERY_FIXTURE: "1",
-      E2E_PORT: process.env.E2E_PORT || String(await freePort()),
+      E2E_PORT: appPort,
       ECOM_API_URL: origin,
       ECOM_PUBLISHABLE_KEY: key,
       ECOM_IMAGE_ORIGIN: "",
       ECOM_TRUSTED_PROXY_HOPS: "1",
+      ECOM_DEV_PAYMENT_ORIGIN: mockOrigin,
+      E2E_PAYMENT_WEBHOOK: webhookUrl,
     },
   });
   code = await new Promise((done) => tests.once("exit", (status) => done(status ?? 1)));

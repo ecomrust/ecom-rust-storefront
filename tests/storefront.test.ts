@@ -4,7 +4,7 @@ import { errorCopy, messagesFor } from "@/i18n";
 import { forwardedAddress } from "@/lib/api/client";
 import { sign, verify } from "@/lib/api/cookies";
 import { addressErrors, cartValues, deliveryChoice, sectionValid, serverFieldErrors, unsavedSections, type AddressForm } from "@/lib/checkout/input";
-import { offlineMethod, openRequirements, paymentState, sectionFor } from "@/lib/checkout/requirements";
+import { offeredMethods, openRequirements, paymentRedirect, paymentState, sectionFor } from "@/lib/checkout/requirements";
 import { parseConfig } from "@/lib/config";
 import { toClientCart } from "@/lib/data/cart";
 import { parseListingParams, listingQuery } from "@/lib/utils/listing";
@@ -42,6 +42,16 @@ describe("cookies and config", () => {
     const env = { ECOM_API_URL: "http://k", ECOM_PUBLISHABLE_KEY: "pk", ECOM_COOKIE_SECRET: secret };
     expect(parseConfig(env).imageOrigins).toEqual(["http://k"]);
     expect(parseConfig({ ...env, ECOM_IMAGE_ORIGIN: "https://img.test/files" }).imageOrigins).toEqual(["http://k", "https://img.test"]);
+    expect(parseConfig(env).siteUrl).toBeUndefined();
+    expect(parseConfig({ ...env, SITE_URL: "https://shop.test/", ECOM_DEV_PAYMENT_ORIGIN: "http://127.0.0.1:12111" })).toMatchObject({
+      siteUrl: "https://shop.test", devPaymentOrigin: "http://127.0.0.1:12111",
+    });
+    expect(parseConfig({ ...env, ECOM_DEV_PAYMENT_ORIGIN: "http://localhost:1" }).devPaymentOrigin).toBe("http://localhost:1");
+    expect(parseConfig({ ...env, ECOM_DEV_PAYMENT_ORIGIN: "http://[::1]:1" }).devPaymentOrigin).toBe("http://[::1]:1");
+    for (const remote of ["http://pay.example.com", "http://localhost.example.com", "nope"]) {
+      expect(() => parseConfig({ ...env, ECOM_DEV_PAYMENT_ORIGIN: remote })).toThrow(/ECOM_DEV_PAYMENT_ORIGIN/);
+    }
+    expect(() => parseConfig({ ...env, SITE_URL: "shop" })).toThrow(/SITE_URL/);
   });
 
   it("reads the buyer address only from trusted proxy hops", () => {
@@ -105,10 +115,19 @@ describe("checkout", () => {
     expect(sectionValid("delivery", { ...values, delivery: deliveryChoice(cart, { b: "2" }) })).toBe(true);
   });
 
-  it("offers only the offline adapter", () => {
-    const method = (id: string, storefront_adapter: string | null) => ({ id, storefront_adapter, session_required: false, source_required: false }) as PaymentMethod;
-    expect(offlineMethod([method("a", null), method("b", "offline")])?.id).toBe("b");
-    expect(offlineMethod([method("a", null)])).toBeUndefined();
+  it("offers the offline and hosted redirect adapters", () => {
+    const method = (id: string, storefront_adapter: string | null, session_required = false) => ({ id, storefront_adapter, session_required, source_required: false }) as PaymentMethod;
+    const methods = [method("a", null), method("b", "offline"), method("c", "redirect", true), method("d", "redirect")];
+    expect(offeredMethods(methods, true).map((m) => m.id)).toEqual(["b", "c"]);
+    expect(offeredMethods(methods, false).map((m) => m.id)).toEqual(["b"]);
+  });
+
+  it("opens only https payment pages or the development payment origin", () => {
+    expect(paymentRedirect("https://pay.test/x")).toBe("https://pay.test/x");
+    expect(paymentRedirect("http://127.0.0.1:12111/pay/1", "http://127.0.0.1:12111")).toBe("http://127.0.0.1:12111/pay/1");
+    expect(paymentRedirect("http://127.0.0.1:12111/pay/1")).toBeUndefined();
+    expect(paymentRedirect("http://127.0.0.1:9000/pay/1", "http://127.0.0.1:12111")).toBeUndefined();
+    for (const raw of ["javascript:alert(1)", "/relative", "https://u:p@pay.test", undefined]) expect(paymentRedirect(raw)).toBeUndefined();
   });
 
   it("validates addresses", () => {

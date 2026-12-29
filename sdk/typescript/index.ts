@@ -172,6 +172,15 @@ export class StoreClient {
       payment_method_id: paymentMethodId,
     });
 
+  createPaymentSession = (auth: CartAuth, paymentMethodId: string, returnUrl: string) =>
+    this.#cart<T.PaymentSession>("POST", auth, "/payment_sessions", { payment_method_id: paymentMethodId, return_url: returnUrl });
+
+  getPaymentSession = (auth: CartAuth, sessionId: string) =>
+    this.#cart<T.PaymentSession>("GET", auth, `/payment_sessions/${seg(sessionId)}`);
+
+  completePaymentSession = (auth: CartAuth, sessionId: string, clientData: Record<string, string>) =>
+    this.#cart<T.PaymentSession>("POST", auth, `/payment_sessions/${seg(sessionId)}/complete`, { client_data: clientData });
+
   completeCart = (auth: CartAuth, expectedTotal: T.Decimal) =>
     this.#cart<T.Completed>("POST", auth, "/complete", { expected_total: expectedTotal });
 
