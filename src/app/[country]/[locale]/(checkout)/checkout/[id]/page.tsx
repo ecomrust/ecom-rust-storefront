@@ -8,6 +8,7 @@ import { StoreApiError } from "@ecom/sdk";
 import { readCart, readPayment, readPlaced } from "@/lib/api/cookies";
 import { offeredMethods } from "@/lib/checkout/requirements";
 import { getConfig } from "@/lib/config";
+import { getCustomer } from "@/lib/data/account";
 import { toClientCart } from "@/lib/data/cart";
 import { orNotFound } from "@/lib/data/catalog";
 
@@ -43,6 +44,16 @@ export default async function Checkout({ params, searchParams }: {
       throw error;
     },
   );
+  const customer = await getCustomer();
+  const account = customer && (!cart.customer_id || cart.customer_id === customer.id)
+    ? {
+        email: customer.email,
+        addresses: await api.listAddresses().then(({ data }) => data, (error) => {
+          if (error instanceof StoreApiError) return undefined;
+          throw error;
+        }),
+      }
+    : undefined;
   // Only a known code changes the copy; the query value itself is never shown.
   const { payment_error } = await searchParams;
   const paymentError = payment_error === undefined ? undefined : payment_error === "returned" ? "returned" : "failed";
@@ -55,7 +66,7 @@ export default async function Checkout({ params, searchParams }: {
         </Link>
         <h1>{t.checkout.title}</h1>
       </div>
-      <CheckoutForm initial={cart} paymentMethods={payments} paymentError={paymentError} country={country} />
+      <CheckoutForm initial={cart} paymentMethods={payments} paymentError={paymentError} country={country} account={account} />
     </div>
   );
 }

@@ -1,11 +1,13 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AuthForm } from "@/components/account/auth-form";
+import { AddressText, OrderList } from "@/components/account/orders";
 import { AccountShell } from "@/components/account/shell";
-import { Card } from "@/components/ui";
+import { ButtonLink, Card, EmptyState } from "@/components/ui";
 import { messagesFor } from "@/i18n";
 import { routeParams, type RegionParams } from "@/i18n/routing";
-import { returnPath } from "@/lib/account";
-import { getCustomer } from "@/lib/data/account";
+import { isDefault, returnPath } from "@/lib/account";
+import { accountRead, getCustomer } from "@/lib/data/account";
 
 export const metadata = { title: "Account", robots: { index: false } };
 
@@ -14,7 +16,8 @@ export default async function Account({ params, searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { base, locale } = await routeParams(params);
-  const a = messagesFor(locale).account;
+  const t = messagesFor(locale);
+  const a = t.account;
   const search = await searchParams;
   const next = returnPath(search.next, base);
   const customer = await getCustomer();
@@ -27,6 +30,8 @@ export default async function Account({ params, searchParams }: {
     );
   }
   if (next && next !== `${base}/account`) redirect(next);
+  const [orders, addresses] = await accountRead(base, `${base}/account`, (api) => Promise.all([api.listOrders({ limit: 1 }), api.listAddresses()]));
+  const preferred = addresses.data.find((x) => x.is_default_shipping) ?? addresses.data.find(isDefault);
   return (
     <AccountShell>
       <h1>{a.title}</h1>
@@ -39,6 +44,24 @@ export default async function Account({ params, searchParams }: {
         <h2>{a.profile}</h2>
         {customer.full_name && <p className="wrap-anywhere">{customer.full_name}</p>}
         <p className="wrap-anywhere text-muted">{customer.email}</p>
+      </Card>
+      <section className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2>{a.recentOrder}</h2>
+          <Link href={`${base}/account/orders`} className="inline-flex min-h-11 items-center underline">{a.viewOrders}</Link>
+        </div>
+        {orders.data.length ? (
+          <OrderList orders={orders.data.slice(0, 1)} base={base} locale={locale} t={t} />
+        ) : (
+          <Card>
+            <EmptyState copy={t.empty.recentOrders} action={<ButtonLink href={`${base}/products`}>{t.home.browse}</ButtonLink>} />
+          </Card>
+        )}
+      </section>
+      <Card className="flex flex-col gap-2">
+        <h2>{a.defaultAddress}</h2>
+        {preferred ? <AddressText address={preferred} /> : <p className="text-muted">{t.empty.addresses[1]}</p>}
+        <Link href={`${base}/account/addresses`} className="inline-flex min-h-11 w-fit items-center underline">{a.manageAddresses}</Link>
       </Card>
     </AccountShell>
   );

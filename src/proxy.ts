@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { signInHref } from "@/lib/account";
 import { getConfig } from "@/lib/config";
 import { defaultRegion, prefix } from "@/i18n/routing";
 import { forwardedAddress, storeClient } from "@/lib/api/client";
@@ -28,6 +29,13 @@ export async function proxy(request: NextRequest) {
       if (maxAge) request.cookies.set(name, value);
       else request.cookies.delete(name);
     }
+  }
+  const rest = pathname.slice(base.length);
+  const guarded = rest.startsWith("/account/") && !["/account/register", "/account/forgot-password", "/account/reset-password"].includes(rest);
+  if (guarded && request.method === "GET" && !cookieIn<string>(request.cookies, REFRESH)) {
+    const redirect = NextResponse.redirect(new URL(signInHref(base, `${pathname}${request.nextUrl.search}`), request.url));
+    for (const write of writes) redirect.cookies.set(write);
+    return redirect;
   }
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const policy = csp(nonce);

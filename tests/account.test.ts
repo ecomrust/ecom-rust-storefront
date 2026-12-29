@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { passwordValid, returnPath } from "@/lib/account";
+import { addressLines, passwordValid, returnPath, trackingHref } from "@/lib/account";
 
 describe("returnPath", () => {
   it("keeps same-origin paths under the region", () => {
@@ -20,4 +20,14 @@ it("accepts passwords of 10 to 128 characters", () => {
   expect(passwordValid("a".repeat(10))).toBe(true);
   expect(passwordValid("a".repeat(128))).toBe(true);
   expect(passwordValid("a".repeat(129))).toBe(false);
+});
+
+it("links only web tracking addresses", () => {
+  expect(trackingHref("https://track.test/1")).toBe("https://track.test/1");
+  expect(trackingHref("javascript:alert(1)")).toBeUndefined();
+  expect(trackingHref(null)).toBeUndefined();
+});
+
+it("formats an address without blank lines", () => {
+  expect(addressLines({ first_name: "A", last_name: "B", address1: "1 Main", city: "C", postal_code: "9", country_code: "US" })).toEqual(["A B", "1 Main", "C, 9", "US"]);
 });

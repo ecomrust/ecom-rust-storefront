@@ -1,3 +1,5 @@
+import type { Address, SavedAddress } from "@ecom/sdk/types";
+
 export const passwordValid = (value: string) => {
   const length = [...value].length;
   return length >= 10 && length <= 128;
@@ -18,3 +20,25 @@ export function returnPath(value: unknown, base: string): string | undefined {
 
 export const signInHref = (base: string, next?: string) =>
   next ? `${base}/account?next=${encodeURIComponent(next)}` : `${base}/account`;
+
+export function addressLines(a: Address): string[] {
+  const join = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).join(" ");
+  return [
+    join(a.first_name, a.last_name),
+    a.address1 ?? "",
+    a.address2 ?? "",
+    [a.city, join(a.state_code, a.postal_code)].filter(Boolean).join(", "),
+    a.country_code,
+  ].filter(Boolean);
+}
+
+export const addressTitle = (a: SavedAddress) => a.label || [a.first_name, a.last_name].filter(Boolean).join(" ");
+
+export const isDefault = (a: SavedAddress) => a.is_default_shipping || a.is_default_billing;
+
+/** Only web links are followed for tracking. */
+export function trackingHref(url: string | null | undefined): string | undefined {
+  if (!url || !URL.canParse(url)) return undefined;
+  const parsed = new URL(url);
+  return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : undefined;
+}

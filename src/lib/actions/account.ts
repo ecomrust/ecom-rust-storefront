@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { StoreApiError, type Session } from "@ecom/sdk";
+import { StoreApiError, type SavedAddress, type Session } from "@ecom/sdk";
 import { defaultRegion, prefix } from "@/i18n/routing";
 import { passwordValid, returnPath } from "@/lib/account";
 import { storeClient } from "@/lib/api/client";
@@ -10,6 +10,7 @@ import { clearedSession, clearCart, readCart, readRefresh, sessionCookies, write
 import { fail, run } from "@/lib/api/errors";
 import { attachCart } from "@/lib/api/session";
 import { emailValid } from "@/lib/checkout/input";
+import { UUID } from "@/lib/utils/ids";
 import type { ActionResult } from "@/types/action";
 
 const email = z.string().trim().refine(emailValid);
@@ -75,5 +76,44 @@ export async function resetPassword(input: { token: string; password: string }):
     const parsed = z.object({ token: z.string().min(1).max(256), password }).safeParse(input);
     if (!parsed.success) return fail("validation_error");
     return start(await storeClient().completePasswordReset(parsed.data.token, parsed.data.password), `${base()}/account?reset=1`);
+  });
+}
+
+const id = z.string().regex(UUID);
+const optional = z.string().trim().max(200).transform((v) => v || null);
+const savedAddress = z.strictObject({
+  label: optional,
+  first_name: name,
+  last_name: name,
+  address1: name,
+  address2: optional,
+  city: name,
+  state_code: optional,
+  postal_code: name,
+  country_code: z.string().trim().regex(/^[a-z]{2}$/i).toUpperCase(),
+  is_default: z.boolean(),
+});
+
+export type AddressInput = z.input<typeof savedAddress>;
+
+export async function saveAddress(addressId: string | null, input: AddressInput, key: string): Promise<ActionResult<SavedAddress>> {
+  return run(async () => {
+    const parsed = savedAddress.safeParse(input);
+    if (!parsed.success || !id.safeParse(key).success || (addressId !== null && !id.safeParse(addressId).success)) return fail("validation_error");
+    const { is_default, ...fields } = parsed.data;
+    const body = { ...fields, is_default_billing: is_default, is_default_shipping: is_default };
+    const api = storeClient();
+    const saved = addressId ? await api.updateAddress(addressId, body) : await api.createAddress(body, key);
+    revalidate();
+    return { ok: true, data: saved };
+  });
+}
+
+export async function deleteAddress(addressId: string): Promise<ActionResult<null>> {
+  return run(async () => {
+    if (!id.safeParse(addressId).success) return fail("validation_error");
+    await storeClient().deleteAddress(addressId);
+    revalidate();
+    return { ok: true, data: null };
   });
 }

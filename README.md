@@ -2,7 +2,7 @@
 
 Reference Next.js storefront and the B2B buyer portal. Fork this to customize the customer-facing site.
 
-The storefront is a Next.js 16 App Router app. Pages and Server Actions call the Store API through the server-only TypeScript SDK in `sdk/typescript/`. The publishable key stays on the server, and the cart and order tokens stay in signed HttpOnly cookies.
+The storefront is a Next.js 16 App Router app. Pages and Server Actions call the Store API through the server-only TypeScript SDK in `sdk/typescript/`. The publishable key stays on the server, and the cart, order, and customer session tokens stay in signed HttpOnly cookies.
 
 ## Run
 
@@ -19,10 +19,12 @@ When reverse proxies sit in front of the storefront, set `ECOM_TRUSTED_PROXY_HOP
 
 Set `SITE_URL` to the storefront's public origin and the store's `storefront_url` to the same origin to offer hosted payment methods. Shoppers return from the payment page to `/confirm-payment/:id`. Payment pages must use https; for local development, `ECOM_DEV_PAYMENT_ORIGIN` allows one plain http origin on `localhost`, `127.0.0.1`, or `[::1]`.
 
+Customers register, sign in, reset passwords, keep addresses, and read their orders under `/account`. Guests can still check out. Password reset emails link to the store's `storefront_url`, so set that to this storefront's origin. Sessions refresh in `src/proxy.ts` and in Server Actions, and refreshes of one token are shared within a process. Because the kernel revokes a session whose refresh token is used twice, keep each shopper on one storefront instance when running several.
+
 ## Layout
 
 - `sdk/typescript/` Store API client, wire types, and the recorded OpenAPI document.
-- `src/app/[country]/[locale]/` shop pages in `(shop)` and checkout pages in `(checkout)`.
+- `src/app/[country]/[locale]/` shop and account pages in `(shop)` and checkout pages in `(checkout)`.
 - `src/lib/data/` reads and `src/lib/actions/` Server Actions.
 - `src/components/` UI, built on `src/components/ui/` and the tokens in `src/app/globals.css`.
 - `src/i18n/en.ts` interface copy.
@@ -41,10 +43,10 @@ npm run e2e
 E2E_LIVE=1 ECOM_API_URL=http://localhost:8080 ECOM_PUBLISHABLE_KEY="$ECOM_PUBLISHABLE_KEY" npm run e2e
 ```
 
-That run skips the tests that need the seeded delivery offer, coupons, and tax. To run them on a real kernel:
+That run skips the tests that need the seeded delivery offer, coupons, and tax, and the account tests, which create customers. To run them on a real kernel:
 
 ```bash
 ECOM_BIN=/path/to/ecom node e2e/live-run.mjs
 ```
 
-`e2e/live-run.mjs` starts a temporary SQLite kernel, seeds a product, the delivery offer, coupons, and a Texas tax rate, runs the suite, and stops the kernel. Set `STRIPE_MOCK_BIN` to the kernel's `stripe-mock` binary to also run hosted payment against that local mock.
+`e2e/live-run.mjs` starts a temporary SQLite kernel, seeds a product, the delivery offer, coupons, and a Texas tax rate, sets the store's `storefront_url` and a mail sink, runs the suite, and stops the kernel. Set `STRIPE_MOCK_BIN` to the kernel's `stripe-mock` binary to also run hosted payment against that local mock.

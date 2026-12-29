@@ -17,7 +17,7 @@ export function AccountShell({ children }: { children: ReactNode }) {
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const home = `${base}/account`;
-  const links = [[home, a.overview]];
+  const links = [[home, a.overview], [`${home}/orders`, a.orders], [`${home}/addresses`, a.addresses]];
 
   async function leave() {
     setLeaving(true);

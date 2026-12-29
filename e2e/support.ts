@@ -193,6 +193,7 @@ export async function registerCustomer(page: Page, email: string, path = `${shop
 }
 
 export async function signInCustomer(page: Page, email: string, secret = password) {
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await page.getByLabel("Email", { exact: true }).fill(email);
   await page.getByLabel("Password", { exact: true }).fill(secret);
   await page.getByRole("button", { name: "Sign in" }).click();

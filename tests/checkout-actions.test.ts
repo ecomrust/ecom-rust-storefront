@@ -11,6 +11,7 @@ vi.mock("@/lib/api/client", () => ({ storeClient: () => state.api }));
 vi.mock("@/lib/api/cookies", () => ({
   readCart: async () => ({ id: "00000000-0000-0000-0000-000000000001", token: "t" }),
   readPlaced: async () => state.placed,
+  readRefresh: async () => undefined,
   recordPlaced: async (entry: unknown) => void state.placed.push(entry),
   readPayment: async () => state.payment,
   writePayment: async (entry: unknown) => void (state.payment = entry),

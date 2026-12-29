@@ -5,8 +5,9 @@ import { z } from "zod";
 import { StoreApiError, type Cart, type Order, type PaymentSession } from "@ecom/sdk";
 import { defaultRegion, prefix } from "@/i18n/routing";
 import { storeClient } from "@/lib/api/client";
-import { readCart, readPayment, readPlaced, recordPlaced, writePayment, type CartCookie } from "@/lib/api/cookies";
+import { readCart, readPayment, readRefresh, readPlaced, recordPlaced, writePayment, type CartCookie } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
+import { attachCart } from "@/lib/api/session";
 import { isHosted, offeredMethods, openRequirements, paymentRedirect, paymentState } from "@/lib/checkout/requirements";
 import { getConfig } from "@/lib/config";
 import { cleanAddress, emailValid, sectionValid, unsavedSections } from "@/lib/checkout/input";
@@ -33,7 +34,8 @@ const addressSchema = z.strictObject({
 const patchSchema = z.strictObject({
   email: z.string().trim().refine(emailValid).optional(),
   shipping_address: addressSchema.optional(),
-});
+  shipping_address_id: id.optional(),
+}).refine((patch) => !(patch.shipping_address && patch.shipping_address_id));
 
 export type CheckoutPatch = z.input<typeof patchSchema>;
 
@@ -58,7 +60,11 @@ export async function saveCheckout(cartId: string, patch: CheckoutPatch): Promis
     if (!id.safeParse(cartId).success || !input.success) return fail("validation_error");
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    return cartAction(() => storeClient().updateCart(cart, input.data));
+    const api = storeClient();
+    return cartAction(async () => {
+      if (input.data.shipping_address_id && !(await api.getCart(cart)).customer_id) await attachCart(api, cart);
+      return api.updateCart(cart, input.data);
+    });
   });
 }
 
@@ -208,6 +214,12 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
 
     if (cart.completed_at && cart.order_id) return done(await record(cookie, cart.order_id));
     if (paymentState(cart.payments) === "unknown") return fail("provider_outcome_unknown");
+    // An earlier attempt to attach the cart may have failed; the order should still reach the account.
+    if (!cart.customer_id && !settled(cart) && (await readRefresh())) {
+      await api.associateCart(cookie).catch((error) => {
+        if (!(error instanceof StoreApiError && error.status === 401)) throw error;
+      });
+    }
     // A hosted payment already under way is confirmed, never paid a second time.
     if (!settled(cart) && (await paying(cookie, submissionKey))) return { ok: true, data: { redirectUrl: confirmPath(cartId) } };
 

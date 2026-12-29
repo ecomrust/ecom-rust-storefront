@@ -1,5 +1,6 @@
+import type { Page } from "@playwright/test";
 import {
-  accountFixture, addFirstProduct, cartToken, expect, expectNoOverflow, newCustomer, password, registerCustomer, resetLink,
+  accountFixture, addFirstProduct, cartToken, choosePayLater, control, deliverySection, expectTotalsAddUp, live, openCheckout, expect, expectNoOverflow, newCustomer, password, registerCustomer, resetLink,
   shop, signInCustomer, signOutCustomer, storeApi, test,
 } from "./support";
 
@@ -98,4 +99,95 @@ test("resets a password from the emailed link", async ({ page }) => {
   await page.goto(`${shop}/account`);
   await signInCustomer(page, email, changed);
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+});
+
+async function addAddress(page: Page, label: string, street: string) {
+  await page.getByRole("button", { name: "Add address" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add address" });
+  const fields = { "Label (optional)": label, "First name": "Grace", "Last name": "Hopper", Address: street, City: "Denver", "Postal code": "80202" };
+  for (const [name, value] of Object.entries(fields)) await dialog.getByLabel(name, { exact: true }).fill(value);
+  await dialog.getByRole("button", { name: "Save address" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Address saved.")).toBeVisible();
+}
+
+test("keeps addresses, checks out with one, and reads the order", async ({ page }) => {
+  const email = await newCustomer(page);
+  await page.goto(`${shop}/account/orders`);
+  await expect(page).toHaveURL(/\/account\?next=/);
+  await registerCustomer(page, email);
+  await expect(page.getByRole("heading", { name: "No recent orders" })).toBeVisible();
+  await expectNoOverflow(page);
+  const nav = page.getByRole("navigation", { name: "Account" });
+  await nav.getByRole("link", { name: "Orders" }).click();
+  await expect(page.getByRole("heading", { name: "No orders yet" })).toBeVisible();
+  await nav.getByRole("link", { name: "Addresses" }).click();
+  await expect(page.getByRole("heading", { name: "No saved addresses" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Add address" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add address" });
+  await dialog.getByRole("button", { name: "Save address" }).click();
+  await expect(dialog.getByLabel("First name", { exact: true })).toHaveAttribute("aria-invalid", "true");
+  await dialog.getByRole("button", { name: "Close form" }).click();
+  await addAddress(page, "Home", "1 Home Street");
+  await addAddress(page, "Work", "2 Work Street");
+  await page.getByRole("button", { name: "Edit address, Work" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit address" });
+  await edit.getByLabel("Label (optional)").fill("Home");
+  await edit.getByRole("button", { name: "Save address" }).click();
+  await expect(edit.getByText("Another saved address uses this label. Choose another label.").first()).toBeVisible();
+  await edit.getByLabel("Label (optional)").fill("Office");
+  await edit.getByRole("button", { name: "Save address" }).click();
+  await expect(page.getByRole("heading", { name: "Office" })).toBeVisible();
+  await expectNoOverflow(page);
+
+  const { product } = await openCheckout(page);
+  await expect(page.getByText(email)).toBeVisible();
+  await expect(page.getByRole("radio", { name: /^Home/ })).toBeChecked();
+  await page.getByRole("radio", { name: "Use a new address" }).check();
+  await expect(page.getByLabel("Address", { exact: true })).toHaveValue("");
+  await page.getByRole("radio", { name: /^Office/ }).check();
+  const cart = await cartToken(page);
+  await expect.poll(async () => (await storeApi(`/carts/${cart.id}`, { token: cart.token })).shipping_address?.address1).toBe("2 Work Street");
+  await deliverySection(page).getByRole("radio").first().check();
+  await choosePayLater(page);
+  await expectNoOverflow(page);
+  await page.getByRole("button", { name: "Place order" }).click();
+  const number = await page.getByTestId("order-number").textContent();
+  const orderId = page.url().split("/").at(-1)!;
+  if (!live) await control({ track: orderId });
+
+  await page.goto(`${shop}/account`);
+  await page.getByRole("link", { name: new RegExp(number!) }).click();
+  await expect(page.getByRole("heading", { name: `Order ${number}` })).toBeVisible();
+  await expect(page.getByRole("link", { name: product.name })).toBeVisible();
+  await expect(page.getByText("2 Work Street")).toBeVisible();
+  await expect(page.getByText("Pay later")).toBeVisible();
+  await expect(page.getByText("Standard")).toBeVisible();
+  if (!live) await expect(page.getByText("Tracking: UPS 1Z999")).toBeVisible();
+  await expectTotalsAddUp(page.getByRole("main"));
+  await expectNoOverflow(page);
+
+  await page.goto(`${shop}/account/addresses`);
+  await page.getByRole("button", { name: "Delete address, Office" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete address" }).click();
+  await expect(page.getByText("Address deleted.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Office" })).toHaveCount(0);
+
+  await signOutCustomer(page);
+  await registerCustomer(page, await newCustomer(page));
+  await page.goto(`${shop}/account/orders/${orderId}`);
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+});
+
+test("returns to checkout after signing in from it", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  await signOutCustomer(page);
+  const { cartId } = await openCheckout(page);
+  await page.getByRole("link", { name: "Sign in" }).click();
+  await signInCustomer(page, email);
+  await expect(page).toHaveURL(new RegExp(`/checkout/${cartId}$`));
+  await expect(page.getByText(email)).toBeVisible();
+  await expect(page.getByLabel("Address", { exact: true })).toHaveValue("");
 });
