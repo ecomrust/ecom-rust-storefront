@@ -13,7 +13,9 @@ vi.mock("@/lib/api/cookies", () => ({
   recordPlaced: async (entry: unknown) => void state.placed.push(entry),
 }));
 
-const { applyDiscountCode, placeOrder, removeDiscountCode, saveDelivery } = await import("@/lib/actions/checkout");
+const { applyDiscountCode, cancelOrder, placeOrder, reloadCheckout, removeDiscountCode, saveCheckout, saveDelivery } = await import("@/lib/actions/checkout");
+const { cartMayDiffer } = await import("@/lib/checkout/codes");
+const { revalidatePath } = await import("next/cache");
 
 const shipping_address = { first_name: "A", last_name: "B", address1: "1", city: "C", postal_code: "1", country_code: "US" };
 const input = {
@@ -39,6 +41,8 @@ function fakeApi(cart: Record<string, unknown> = {}) {
     selectDeliveryRate: vi.fn(async () => ({ id: cartId, token: "t", fulfillments: [shipment(deliveryId)] })),
     applyDiscountCode: vi.fn(async () => ({ id: cartId, token: "t" })),
     removeDiscountCode: vi.fn(async () => ({ id: cartId, token: "t" })),
+    updateCart: vi.fn(async () => ({ id: cartId, token: "t" })),
+    cancelOrder: vi.fn(async () => ({ id: orderId })),
     createPayment: vi.fn(async () => ({})),
     completeCart: vi.fn(async (_auth: { idempotencyKey?: string }, _total: string) => ({ kind: "order", order: { id: orderId } })),
   };
@@ -48,6 +52,7 @@ function fakeApi(cart: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   state.placed = [];
+  vi.mocked(revalidatePath).mockClear();
 });
 
 describe("placeOrder", () => {
@@ -127,7 +132,49 @@ describe("discount codes", () => {
     expect(await removeDiscountCode(cartId, "save10")).toEqual({ ok: true, data: { id: cartId } });
     expect(await applyDiscountCode(id(6), "save10")).toMatchObject({ ok: false, error: { code: "cart_mismatch" } });
     expect(await applyDiscountCode(cartId, "  ")).toMatchObject({ ok: false, error: { code: "coupon_code_not_found" } });
-    expect(await removeDiscountCode(cartId, "..")).toMatchObject({ ok: false, error: { code: "validation_error" } });
-    expect(api.removeDiscountCode).toHaveBeenCalledOnce();
+    expect(await removeDiscountCode(cartId, "..")).toMatchObject({ ok: true });
+    expect(api.removeDiscountCode).toHaveBeenLastCalledWith({ id: cartId, token: "t" }, "..");
+  });
+
+  it("reloads the cart after any failure that may follow a saved change", () => {
+    for (const code of ["concurrent_update", "provider_unavailable", "tax_calculation_refused", "network_error", "coupon_code_already_applied"]) {
+      expect(cartMayDiffer(code), code).toBe(true);
+    }
+    for (const code of ["coupon_code_not_found", "coupon_code_expired", "coupon_code_better_exists", "cart_mismatch"]) {
+      expect(cartMayDiffer(code), code).toBe(false);
+    }
+  });
+});
+
+describe("cached pages", () => {
+  const refreshed = () => expect(revalidatePath).toHaveBeenCalledWith("/[country]/[locale]", "layout");
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["applyDiscountCode", () => applyDiscountCode(cartId, "save10")],
+    ["removeDiscountCode", () => removeDiscountCode(cartId, "save10")],
+    ["saveCheckout", () => saveCheckout(cartId, { email: "a@b.co" })],
+    ["saveDelivery", () => saveDelivery(cartId, [{ id: shipmentId, selected_delivery_rate_id: deliveryId }])],
+    ["reloadCheckout", () => reloadCheckout(cartId)],
+    ["cancelOrder", () => {
+      state.placed = [{ cart_id: cartId, id: orderId, token: "t" }];
+      return cancelOrder(orderId);
+    }],
+  ])("are refreshed by %s", async (_name, act) => {
+    fakeApi();
+    expect(await act()).toMatchObject({ ok: true });
+    refreshed();
+  });
+
+  it("are refreshed after a failure that may have changed the cart", async () => {
+    const api = fakeApi({ total: "11.00" });
+    api.applyDiscountCode.mockRejectedValueOnce(new StoreApiError(422, "coupon_code_not_found", ""));
+    await applyDiscountCode(cartId, "nope");
+    expect(revalidatePath).not.toHaveBeenCalled();
+    api.applyDiscountCode.mockRejectedValueOnce(new StoreApiError(422, "tax_calculation_refused", ""));
+    await applyDiscountCode(cartId, "save10");
+    refreshed();
+    vi.mocked(revalidatePath).mockClear();
+    expect(await placeOrder(input)).toMatchObject({ ok: false, error: { code: "cart_changed" } });
+    refreshed();
   });
 });

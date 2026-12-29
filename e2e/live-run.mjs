@@ -138,6 +138,7 @@ async function seed(setup_token) {
   const percent = (value) => [{ kind: "order_discount", calculator: { kind: "flat_percent_item_total", config: { percent: value } } }];
   await admin("POST", "/promotions", { name: "Save ten", code: "SAVE10", actions: percent("10") });
   await admin("POST", "/promotions", { name: "Free order", code: "FREE", actions: percent("100") });
+  await admin("POST", "/promotions", { name: "Dots", code: "..", actions: percent("20") });
   await admin("POST", "/promotions", {
     name: "Big order", code: "BIG", rules: [{ kind: "item_total", config: { amount_min: "100" } }], actions: percent("50"),
   });

@@ -8,7 +8,8 @@ import { DiscountCodes, type CodeWriter } from "@/components/cart/discount-codes
 import { OrderLines } from "@/components/order/lines";
 import { OrderTotals } from "@/components/order/totals";
 import { Banner, Button, Field, Skeleton } from "@/components/ui";
-import { cartMayDiffer, networkError } from "@/contexts/cart";
+import { networkError } from "@/contexts/cart";
+import { cartMayDiffer } from "@/lib/checkout/codes";
 import { useStore } from "@/contexts/store";
 import { errorCopy, type Messages } from "@/i18n";
 import { placeOrder, reloadCheckout, saveCheckout, saveDelivery } from "@/lib/actions/checkout";

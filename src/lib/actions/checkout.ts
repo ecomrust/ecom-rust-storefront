@@ -7,6 +7,7 @@ import { storeClient } from "@/lib/api/client";
 import { readCart, readPlaced, recordPlaced, type CartCookie } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
 import { offlineMethod, openRequirements, paymentState } from "@/lib/checkout/requirements";
+import { cartMayDiffer } from "@/lib/checkout/codes";
 import { cleanAddress, emailValid, sectionValid, unsavedSections } from "@/lib/checkout/input";
 import { purchaseToken, toClientCart } from "@/lib/data/cart";
 import { UUID } from "@/lib/utils/ids";
@@ -40,13 +41,27 @@ async function ownCart(cartId: string): Promise<CartCookie | undefined> {
   return cart && cart.id === cartId ? cart : undefined;
 }
 
+/** Drops the pages the browser cached, so going Back shows the cart as it is now. */
+const revalidate = () => revalidatePath("/[country]/[locale]", "layout");
+
+async function cartAction(work: () => Promise<Cart>, changes: (code: string) => boolean = () => true) {
+  try {
+    const cart = await work();
+    revalidate();
+    return { ok: true as const, data: toClientCart(cart) };
+  } catch (error) {
+    if (!(error instanceof StoreApiError) || changes(error.code)) revalidate();
+    throw error;
+  }
+}
+
 export async function saveCheckout(cartId: string, patch: CheckoutPatch): Promise<ActionResult<Cart>> {
   return run(async () => {
     const input = patchSchema.safeParse(patch);
     if (!id.safeParse(cartId).success || !input.success) return fail("validation_error");
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    return { ok: true, data: toClientCart(await storeClient().updateCart(cart, input.data)) };
+    return cartAction(() => storeClient().updateCart(cart, input.data));
   });
 }
 
@@ -59,9 +74,11 @@ export async function saveDelivery(cartId: string, fulfillments: z.input<typeof 
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
     const api = storeClient();
-    let saved: Cart | undefined;
-    for (const choice of input.data) saved = await api.selectDeliveryRate(cart, choice.id, choice.selected_delivery_rate_id);
-    return { ok: true, data: toClientCart(saved!) };
+    return cartAction(async () => {
+      let saved: Cart | undefined;
+      for (const choice of input.data) saved = await api.selectDeliveryRate(cart, choice.id, choice.selected_delivery_rate_id);
+      return saved!;
+    });
   });
 }
 
@@ -76,10 +93,7 @@ async function changeCode(cartId: string, code: string, apply: boolean): Promise
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
     const api = storeClient();
-    if (apply) return { ok: true, data: toClientCart(await api.applyDiscountCode(cart, input.data)) };
-    // A dot segment would resolve to another route.
-    if (/^\.\.?$/.test(input.data)) return fail("validation_error");
-    return { ok: true, data: toClientCart(await api.removeDiscountCode(cart, input.data)) };
+    return cartAction(() => (apply ? api.applyDiscountCode(cart, input.data) : api.removeDiscountCode(cart, input.data)), cartMayDiffer);
   });
 }
 
@@ -95,7 +109,7 @@ export async function reloadCheckout(cartId: string): Promise<ActionResult<Cart>
   return run(async () => {
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    return { ok: true, data: toClientCart(await storeClient().getCart(cart)) };
+    return cartAction(() => storeClient().getCart(cart), () => false);
   });
 }
 
@@ -114,6 +128,13 @@ const placement = z.strictObject({
 const settled = (cart: Cart) => cart.payments.find((p) => p.status === "pending" || p.status === "completed");
 
 export async function placeOrder(input: z.input<typeof placement>): Promise<ActionResult<{ orderId: string }>> {
+  const result = await place(input);
+  // A refused placement may still have changed the cart or its payment.
+  if (!result.ok && result.error.code !== "validation_error" && result.error.code !== "cart_mismatch") revalidate();
+  return result;
+}
+
+function place(input: z.input<typeof placement>): Promise<ActionResult<{ orderId: string }>> {
   return run(async () => {
     const parsed = placement.safeParse(input);
     if (!parsed.success) return fail("validation_error");
@@ -130,7 +151,7 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
 
     const record = async (orderId: string): Promise<ActionResult<{ orderId: string }>> => {
       await recordPlaced({ cart_id: cartId, id: orderId, token: cookie.token });
-      revalidatePath("/[country]/[locale]", "layout");
+      revalidate();
       return { ok: true, data: { orderId } };
     };
 
@@ -185,6 +206,7 @@ export async function cancelOrder(orderId: string): Promise<ActionResult<Order>>
     const token = await purchaseToken(orderId);
     if (!token) return fail("not_found");
     const order = await storeClient().cancelOrder(orderId, token);
+    revalidate();
     return { ok: true, data: order };
   });
 }

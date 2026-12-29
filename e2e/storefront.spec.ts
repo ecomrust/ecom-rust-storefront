@@ -174,8 +174,12 @@ test("applies and removes coupon codes and shows totals that add up", async ({ p
   await expect(summary.getByText("No code applied.")).toBeVisible();
   await expect(summary.getByText("No discounts, fees, or taxes apply yet.")).toBeVisible();
 
-  await applyCode(page, "nope");
+  const field = summary.getByLabel("Coupon or gift card code");
+  await field.fill("nope");
+  await summary.getByRole("button", { name: "Apply code" }).click();
   await expect(summary.getByText("We could not find that code. Check the spelling and try again.")).toBeVisible();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveAccessibleDescription("We could not find that code. Check the spelling and try again.");
   await applyCode(page, "OLD");
   await expect(summary.getByText("This code has expired. Try another code.")).toBeVisible();
 
@@ -190,6 +194,8 @@ test("applies and removes coupon codes and shows totals that add up", async ({ p
   await expect(summary.getByText("This code is already applied.")).toBeVisible();
   await applyCode(page, "BIG");
   await expect(summary.getByText("big is saved but does not apply to this cart yet.")).toBeVisible();
+  await expect(summary.getByText("Code saved.")).toBeVisible();
+  await expect(summary.getByText("Code applied.")).toHaveCount(0);
   await summary.getByRole("button", { name: "Remove code: big" }).click();
   await page.getByRole("button", { name: "Keep code" }).click();
   await summary.getByRole("button", { name: "Remove code: big" }).click();
@@ -222,6 +228,40 @@ test("applies and removes coupon codes and shows totals that add up", async ({ p
   await expect(main.getByText("Sales 10%")).toBeVisible();
   expect(await expectTotalsAddUp(main)).toBe("$24.75");
   await expectNoOverflow(page);
+});
+
+test("keeps cart changes when the shopper goes back", async ({ page }) => {
+  test.skip(!deliveryFixture, "needs the seeded coupons and delivery offer");
+  const { drawer } = await addFirstProduct(page);
+  await drawer.getByRole("link", { name: "View cart" }).click();
+  const summary = page.getByRole("main").getByRole("complementary", { name: "Order summary" });
+  await applyCode(page, "..");
+  await expect(summary.getByTestId("total")).toHaveText("$20.00");
+
+  await page.getByRole("banner").getByRole("link").first().click();
+  await expect(page).toHaveURL(shop);
+  await page.goBack();
+  await expect(summary.getByRole("button", { name: "Remove code: .." })).toBeVisible();
+  await expect(summary.getByTestId("total")).toHaveText("$20.00");
+
+  await summary.getByRole("button", { name: "Remove code: .." }).click();
+  await page.getByRole("dialog", { name: "Remove code" }).getByRole("button", { name: "Remove code" }).click();
+  await expect(summary.getByText("No code applied.")).toBeVisible();
+  await expect(summary.getByTestId("total")).toHaveText("$25.00");
+
+  await summary.getByRole("link", { name: "Check out" }).click();
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+  await page.getByLabel("State (optional)").fill("TX");
+  await fillAddress(page);
+  await expect(page.getByTestId("total")).toHaveText("$27.50");
+  await page.goBack();
+  await expect(summary.getByTestId("total")).toHaveText("$27.50");
+
+  await page.goForward();
+  await deliverySection(page).getByRole("radio", { name: /Express/ }).check();
+  await expect(page.getByTestId("total")).toHaveText("$37.95");
+  await page.goBack();
+  await expect(summary.getByTestId("total")).toHaveText("$37.95");
 });
 
 test("places a free order with nothing to pay", async ({ page }) => {

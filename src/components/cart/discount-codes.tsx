@@ -6,6 +6,7 @@ import { Banner, Button, Field } from "@/components/ui";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { useStore } from "@/contexts/store";
 import { applyDiscountCode, removeDiscountCode } from "@/lib/actions/checkout";
+import { normalizeCode } from "@/lib/checkout/codes";
 import type { ActionResult } from "@/types/action";
 
 /** Runs a cart write in the owner's save order and keeps the cart it returns. */
@@ -27,6 +28,7 @@ export function DiscountCodes({ cart, write, disabled }: { cart: Cart; write: Co
   const running = useRef(false);
   const input = useRef<HTMLDivElement>(null);
 
+  const focusInput = () => requestAnimationFrame(() => input.current?.querySelector("input")?.focus());
   const copy = (failure: string, fallback: string) => (known(failure) && Object.hasOwn(t.errors, failure) ? t.errors[failure] : fallback);
 
   async function change(kind: "apply" | "remove", value: string) {
@@ -43,12 +45,15 @@ export function DiscountCodes({ cart, write, disabled }: { cart: Cart; write: Co
     if (kind === "apply") {
       if (result.ok) {
         setCode("");
-        setStatus(t.codes.applied);
+        const saved = result.data.discount_codes.find((c) => c.code === normalizeCode(value));
+        setStatus(saved?.status === "pending" ? t.codes.saved : t.codes.applied);
       } else setError(copy(result.error.code, t.codes.applyError));
+      // Apply code was disabled while the request ran.
+      focusInput();
     } else if (result.ok) {
       setStatus(t.codes.removed);
       // The removed row took its button with it.
-      requestAnimationFrame(() => input.current?.querySelector("input")?.focus());
+      focusInput();
     } else setRemoveError(copy(result.error.code, t.codes.removeError));
   }
 

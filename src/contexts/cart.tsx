@@ -4,6 +4,8 @@ import { createContext, useContext, useRef, useState, type ReactNode } from "rea
 import { useRouter } from "next/navigation";
 import type { Cart } from "@ecom/sdk/types";
 import { addToCart, reloadCart, removeCartItem, updateCartItem } from "@/lib/actions/cart";
+import { reloadCheckout } from "@/lib/actions/checkout";
+import { cartMayDiffer } from "@/lib/checkout/codes";
 import type { ActionError, ActionResult } from "@/types/action";
 
 interface CartValue {
@@ -23,10 +25,6 @@ interface CartValue {
 const CartContext = createContext<CartValue | null>(null);
 
 export const networkError: ActionError = { code: "network_error", message: "", fields: {}, details: {} };
-
-/** Failures after which the kernel's cart may differ from the one shown. */
-export const cartMayDiffer = (code: string) =>
-  ["network_error", "internal_error", "invalid_response", "coupon_code_already_applied", "coupon_code_unavailable", "promotion_limit_reached"].includes(code);
 
 export function CartProvider({ initial, children }: { initial: Cart | null; children: ReactNode }) {
   const router = useRouter();
@@ -79,9 +77,10 @@ export function CartProvider({ initial, children }: { initial: Cart | null; chil
           setCart(result.data);
           setStale(false);
         } else if (result.error.code === "cart_mismatch") router.refresh();
-        else if (cartMayDiffer(result.error.code)) {
-          const fresh = await reloadCart().catch(() => undefined);
-          if (fresh?.ok) setCart(fresh.data);
+        else if (cart && cartMayDiffer(result.error.code)) {
+          // This reload also refreshes the pages cached for Back.
+          const fresh = await reloadCheckout(cart.id).catch(() => undefined);
+          if (fresh?.ok) setCart(fresh.data.completed_at ? null : fresh.data);
           setStale(!fresh?.ok);
         }
         setPending(null);

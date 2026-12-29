@@ -73,6 +73,10 @@ describe("StoreClient", () => {
     expect(calls[1].init.method).toBe("DELETE");
     expect(calls[1].url.pathname).toBe("/api/v1/store/carts/c/discount_codes/a%2Fb");
     expect(header(calls[1].init, "x-ecom-cart-token")).toBe("t");
+    await client.removeDiscountCode({ id: "c", token: "t" }, "..");
+    await client.removeDiscountCode({ id: "c", token: "t" }, ".");
+    expect(calls[2].url.pathname).toBe("/api/v1/store/carts/c/discount_codes/%20..");
+    expect(calls[3].url.pathname).toBe("/api/v1/store/carts/c/discount_codes/%20.");
   });
 
   it("encodes a category permalink as one segment", async () => {

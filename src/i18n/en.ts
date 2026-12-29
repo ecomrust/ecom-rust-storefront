@@ -77,6 +77,7 @@ export const en = {
     applying: "Applying code",
     applyError: "Could not apply this code. Check the code and try again.",
     applied: "Code applied.",
+    saved: "Code saved.",
     none: "No code applied.",
     updating: "Updating codes",
     remove: "Remove code",

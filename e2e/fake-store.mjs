@@ -116,6 +116,7 @@ const coupons = {
   free: { id: randomUUID(), name: "Free order", percent: 100n },
   big: { id: randomUUID(), name: "Big order", percent: 50n, min: 10000n },
   old: { id: randomUUID(), name: "Old offer", percent: 10n, expired: true },
+  "..": { id: randomUUID(), name: "Dots", percent: 20n },
 };
 const off = (c, code) => {
   const coupon = coupons[code];
@@ -214,6 +215,13 @@ function setQuantity(c, variantId, quantity) {
   const line = c.items.find((l) => l.variant_id === variantId);
   if (line) line.quantity = quantity;
   else c.items.push({ id: randomUUID(), variant_id: variantId, quantity, price: found.v.price.amount });
+}
+
+// The kernel stores a code change before it recalculates totals.
+function afterCode(c) {
+  const failure = c.codeFailure;
+  c.codeFailure = undefined;
+  return failure ? fail(422, failure) : cartJson(c);
 }
 
 const orderJson = ({ token: _token, ...order }) => order;
@@ -322,12 +330,12 @@ const routes = [
     if (coupon.expired) fail(422, "coupon_code_expired");
     if (c.codes.some((other) => off(c, other) > 0n) && off(c, code) > 0n) fail(422, "coupon_code_better_exists");
     c.codes.push(code);
-    return cartJson(c);
+    return afterCode(c);
   }],
   ["DELETE", /^carts\/([^/]+)\/discount_codes\/(.+)$/, ({ params: [id, code], token }) => {
     const c = editable(cartFor(id, token));
     c.codes = c.codes.filter((other) => other !== code.trim().toLowerCase());
-    return cartJson(c);
+    return afterCode(c);
   }],
   ["POST", /^carts\/([^/]+)\/items$/, ({ params: [id], token, body }) => {
     const c = editable(cartFor(id, token));
@@ -383,6 +391,7 @@ function control(body) {
   if (body.outcome) outcomes.set(body.cart, body.outcome);
   if (body.stock) findVariant(products.find((p) => p.name === body.stock.name).variants[0].id).v.stock = body.stock.value;
   if (body.stale) cart.totals_stale = true;
+  if (body.codeFailure) cart.codeFailure = body.codeFailure;
   if (body.settings) Object.assign(settings, body.settings);
   if (body.requote) for (const key of Object.keys(cart.rateIds)) cart.rateIds[key] = randomUUID();
   return { ok: true };

@@ -151,7 +151,11 @@ export class StoreClient {
 
   applyDiscountCode = (auth: CartAuth, code: string) => this.#cart<T.Cart>("POST", auth, "/discount_codes", { code });
 
-  removeDiscountCode = (auth: CartAuth, code: string) => this.#cart<T.Cart>("DELETE", auth, `/discount_codes/${seg(code)}`);
+  removeDiscountCode = (auth: CartAuth, code: string) => {
+    // A bare dot segment would resolve to another route; the kernel trims codes.
+    const path = /^\.\.?$/.test(code) ? ` ${code}` : code;
+    return this.#cart<T.Cart>("DELETE", auth, `/discount_codes/${seg(path)}`);
+  };
 
   addItem = (auth: CartAuth, variantId: string, quantity: number) =>
     this.#cart<T.Cart>("POST", auth, "/items", { variant_id: variantId, quantity });

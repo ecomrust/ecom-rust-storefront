@@ -1,4 +1,4 @@
-import { addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, test } from "./support";
+import { cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, test } from "./support";
 
 test.skip(live, "needs the contract fake's controls");
 
@@ -128,4 +128,29 @@ test("explains a discount lost while placing the order", async ({ page }) => {
   await control({ cart: cartId, outcome: "coupon_code_unavailable" });
   await page.getByRole("button", { name: "Place order" }).click();
   await expect(page.getByText("A discount on your cart is no longer available. Review the new total.")).toBeVisible();
+});
+
+test("shows a code the kernel saved before its totals failed", async ({ page }) => {
+  const { drawer } = await addFirstProduct(page);
+  await drawer.getByRole("link", { name: "View cart" }).click();
+  const { id } = await cartToken(page);
+  const summary = page.getByRole("main").getByRole("complementary", { name: "Order summary" });
+  await control({ cart: id, codeFailure: "tax_calculation_refused" });
+  await applyCode(page, "SAVE10");
+  await expect(summary.getByText("We could not calculate tax for this order. Check the address and try again.")).toBeVisible();
+  await expect(summary.getByRole("button", { name: "Remove code: save10" })).toBeVisible();
+  await expect(summary.getByTestId("total")).toHaveText("$22.50");
+
+  await page.getByRole("banner").getByRole("link").first().click();
+  await expect(page).toHaveURL(shop);
+  await page.goBack();
+  await expect(summary.getByTestId("total")).toHaveText("$22.50");
+
+  await summary.getByRole("link", { name: "Check out" }).click();
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+  await control({ cart: id, codeFailure: "concurrent_update" });
+  await page.getByRole("button", { name: "Remove code: save10" }).click();
+  await page.getByRole("dialog", { name: "Remove code" }).getByRole("button", { name: "Remove code" }).click();
+  await expect(page.getByText("No code applied.")).toBeVisible();
+  await expect(page.getByTestId("total")).toHaveText("$25.00");
 });
