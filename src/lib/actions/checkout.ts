@@ -7,7 +7,6 @@ import { storeClient } from "@/lib/api/client";
 import { readCart, readPlaced, recordPlaced, type CartCookie } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
 import { offlineMethod, openRequirements, paymentState } from "@/lib/checkout/requirements";
-import { cartMayDiffer } from "@/lib/checkout/codes";
 import { cleanAddress, emailValid, sectionValid, unsavedSections } from "@/lib/checkout/input";
 import { purchaseToken, toClientCart } from "@/lib/data/cart";
 import { UUID } from "@/lib/utils/ids";
@@ -44,15 +43,11 @@ async function ownCart(cartId: string): Promise<CartCookie | undefined> {
 /** Drops the pages the browser cached, so going Back shows the cart as it is now. */
 const revalidate = () => revalidatePath("/[country]/[locale]", "layout");
 
-async function cartAction(work: () => Promise<Cart>, changes: (code: string) => boolean = () => true) {
-  try {
-    const cart = await work();
-    revalidate();
-    return { ok: true as const, data: toClientCart(cart) };
-  } catch (error) {
-    if (!(error instanceof StoreApiError) || changes(error.code)) revalidate();
-    throw error;
-  }
+// Only a successful call refreshes: rendering the page again during an outage would replace the form.
+async function cartAction(work: () => Promise<Cart>) {
+  const cart = await work();
+  revalidate();
+  return { ok: true as const, data: toClientCart(cart) };
 }
 
 export async function saveCheckout(cartId: string, patch: CheckoutPatch): Promise<ActionResult<Cart>> {
@@ -93,7 +88,7 @@ async function changeCode(cartId: string, code: string, apply: boolean): Promise
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
     const api = storeClient();
-    return cartAction(() => (apply ? api.applyDiscountCode(cart, input.data) : api.removeDiscountCode(cart, input.data)), cartMayDiffer);
+    return cartAction(() => (apply ? api.applyDiscountCode(cart, input.data) : api.removeDiscountCode(cart, input.data)));
   });
 }
 
@@ -109,7 +104,7 @@ export async function reloadCheckout(cartId: string): Promise<ActionResult<Cart>
   return run(async () => {
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    return cartAction(() => storeClient().getCart(cart), () => false);
+    return cartAction(() => storeClient().getCart(cart));
   });
 }
 
@@ -128,13 +123,6 @@ const placement = z.strictObject({
 const settled = (cart: Cart) => cart.payments.find((p) => p.status === "pending" || p.status === "completed");
 
 export async function placeOrder(input: z.input<typeof placement>): Promise<ActionResult<{ orderId: string }>> {
-  const result = await place(input);
-  // A refused placement may still have changed the cart or its payment.
-  if (!result.ok && result.error.code !== "validation_error" && result.error.code !== "cart_mismatch") revalidate();
-  return result;
-}
-
-function place(input: z.input<typeof placement>): Promise<ActionResult<{ orderId: string }>> {
   return run(async () => {
     const parsed = placement.safeParse(input);
     if (!parsed.success) return fail("validation_error");

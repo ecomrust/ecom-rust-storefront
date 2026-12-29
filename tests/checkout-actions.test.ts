@@ -165,16 +165,20 @@ describe("cached pages", () => {
     refreshed();
   });
 
-  it("are refreshed after a failure that may have changed the cart", async () => {
-    const api = fakeApi({ total: "11.00" });
-    api.applyDiscountCode.mockRejectedValueOnce(new StoreApiError(422, "coupon_code_not_found", ""));
-    await applyDiscountCode(cartId, "nope");
+  it("are left alone when the kernel call fails", async () => {
+    const api = fakeApi();
+    const down = new StoreApiError(503, "network_error", "");
+    api.applyDiscountCode.mockRejectedValueOnce(down);
+    api.updateCart.mockRejectedValueOnce(down);
+    api.selectDeliveryRate.mockRejectedValueOnce(down);
+    api.getCart.mockRejectedValueOnce(down).mockRejectedValueOnce(down);
+    for (const result of [
+      await applyDiscountCode(cartId, "save10"),
+      await saveCheckout(cartId, { email: "a@b.co" }),
+      await saveDelivery(cartId, [{ id: shipmentId, selected_delivery_rate_id: deliveryId }]),
+      await reloadCheckout(cartId),
+      await placeOrder(input),
+    ]) expect(result).toMatchObject({ ok: false, error: { code: "network_error" } });
     expect(revalidatePath).not.toHaveBeenCalled();
-    api.applyDiscountCode.mockRejectedValueOnce(new StoreApiError(422, "tax_calculation_refused", ""));
-    await applyDiscountCode(cartId, "save10");
-    refreshed();
-    vi.mocked(revalidatePath).mockClear();
-    expect(await placeOrder(input)).toMatchObject({ ok: false, error: { code: "cart_changed" } });
-    refreshed();
   });
 });

@@ -1,4 +1,4 @@
-import { cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, test } from "./support";
+import { cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, storeApi, test } from "./support";
 
 test.skip(live, "needs the contract fake's controls");
 
@@ -153,4 +153,61 @@ test("shows a code the kernel saved before its totals failed", async ({ page }) 
   await page.getByRole("dialog", { name: "Remove code" }).getByRole("button", { name: "Remove code" }).click();
   await expect(page.getByText("No code applied.")).toBeVisible();
   await expect(page.getByTestId("total")).toHaveText("$25.00");
+});
+
+test("keeps the form and its input through a kernel outage", async ({ page }) => {
+  const unreachable = "The store is not responding. Try again in a moment.";
+  const broken = page.getByText("Could not load this page.");
+  const { drawer } = await addFirstProduct(page);
+  await drawer.getByRole("link", { name: "View cart" }).click();
+  const { id, token } = await cartToken(page);
+  const code = page.getByLabel("Coupon or gift card code");
+  await expect(code).toBeVisible();
+
+  await control({ cart: id, down: true });
+  await applyCode(page, "SAVE10");
+  await expect(page.getByText("Could not update your totals. Refresh the page to try again.")).toBeVisible();
+  await expect(broken).toHaveCount(0);
+  await expect(code).toHaveValue("SAVE10");
+  await control({ cart: id, down: false });
+
+  await page.reload();
+  await page.getByRole("link", { name: "Check out" }).click();
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+  await control({ cart: id, down: true });
+  const email = page.getByLabel("Email", { exact: true });
+  const first = page.getByLabel("First name", { exact: true });
+  await first.fill("Grace");
+  await email.fill("early@example.com");
+  await email.blur();
+  await expect(page.getByText(unreachable)).toBeVisible();
+  await expect(broken).toHaveCount(0);
+  await expect(email).toHaveValue("early@example.com");
+  await expect(first).toHaveValue("Grace");
+  await control({ cart: id, down: false });
+
+  await fillCheckout(page);
+  await expect.poll(async () => (await storeApi(`/carts/${id}`, { token })).delivery_method_id).toBeTruthy();
+  expect((await storeApi(`/carts/${id}`, { token })).email).toBe("shopper@example.com");
+  const place = page.getByRole("button", { name: "Place order" });
+  await expect(place).toBeEnabled();
+  await control({ cart: id, down: true });
+  const placed = page.waitForResponse((r) => Boolean(r.request().postData()?.includes("submissionKey")));
+  await place.click();
+  await placed;
+  await expect(page.getByText("Could not update your totals. Refresh the page to try again.")).toBeVisible();
+  await expect(page.getByText(unreachable)).toBeVisible();
+  await expect(broken).toHaveCount(0);
+  await expect(email).toHaveValue("shopper@example.com");
+  await expect(first).toHaveValue("Ada");
+  await control({ cart: id, down: false });
+
+  await page.reload();
+  await expect(place).toBeEnabled();
+  await control({ cart: id, down: true });
+  await applyCode(page, "SAVE10");
+  await expect(page.getByText("Could not update your totals. Refresh the page to try again.")).toBeVisible();
+  await expect(broken).toHaveCount(0);
+  await expect(code).toHaveValue("SAVE10");
+  await expect(first).toHaveValue("Ada");
 });

@@ -238,3 +238,24 @@ test("holds Place order while a code applies and reports stale totals", async ({
   await expect(page.getByText("Could not update your totals. Refresh the page to try again.")).toBeVisible();
   await expectNoOverflow(page);
 });
+
+test("leaves focus in another field when a code apply finishes", async ({ page }) => {
+  await openCheckout(page);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`**${shop}/checkout/**`, async (route) => {
+    if (route.request().postData()?.includes("unknown-code")) await held;
+    await route.continue();
+  });
+  await applyCode(page, "unknown-code");
+  await expect(page.getByRole("button", { name: "Applying code" })).toBeDisabled();
+  const first = page.getByLabel("First name", { exact: true });
+  await first.click();
+  await page.keyboard.type("Gr");
+  release();
+  await expect(page.getByText("We could not find that code. Check the spelling and try again.")).toBeVisible();
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(first).toBeFocused();
+  await page.keyboard.type("ace");
+  await expect(first).toHaveValue("Grace");
+});

@@ -28,7 +28,13 @@ export function DiscountCodes({ cart, write, disabled }: { cart: Cart; write: Co
   const running = useRef(false);
   const input = useRef<HTMLDivElement>(null);
 
-  const focusInput = () => requestAnimationFrame(() => input.current?.querySelector("input")?.focus());
+  // Leave focus where the shopper moved it while the request ran.
+  const focusInput = () =>
+    requestAnimationFrame(() => {
+      const area = input.current;
+      const active = document.activeElement;
+      if (area && (!active || active === document.body || area.contains(active))) area.querySelector("input")?.focus();
+    });
   const copy = (failure: string, fallback: string) => (known(failure) && Object.hasOwn(t.errors, failure) ? t.errors[failure] : fallback);
 
   async function change(kind: "apply" | "remove", value: string) {

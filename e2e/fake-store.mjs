@@ -204,6 +204,7 @@ function cartJson(c, token = null) {
 function cartFor(id, token) {
   const cart = carts.get(id);
   if (!cart || cart.token !== token) fail(404, "not_found");
+  if (cart.down) fail(503, "network_error");
   return cart;
 }
 const editable = (c) => (c.completed_at ? fail(409, "cart_completed") : c);
@@ -392,6 +393,7 @@ function control(body) {
   if (body.stock) findVariant(products.find((p) => p.name === body.stock.name).variants[0].id).v.stock = body.stock.value;
   if (body.stale) cart.totals_stale = true;
   if (body.codeFailure) cart.codeFailure = body.codeFailure;
+  if (body.down !== undefined) cart.down = body.down;
   if (body.settings) Object.assign(settings, body.settings);
   if (body.requote) for (const key of Object.keys(cart.rateIds)) cart.rateIds[key] = randomUUID();
   return { ok: true };
