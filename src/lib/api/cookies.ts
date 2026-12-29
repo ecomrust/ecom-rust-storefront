@@ -14,6 +14,13 @@ export interface PlacedCookie {
   token: string;
 }
 
+export interface PaymentCookie {
+  cart_id: string;
+  session_id: string;
+  /** The submission key the session was opened with, reused to complete its cart. */
+  key: string;
+}
+
 const DAY = 24 * 60 * 60;
 const secure = () => process.env.NODE_ENV === "production";
 const name = (base: string) => (secure() ? `__Host-${base}` : base);
@@ -51,6 +58,9 @@ async function write(base: string, value: unknown, maxAge: number) {
 export const readCart = () => read<CartCookie>("ecom_cart");
 export const writeCart = ({ id, token }: CartCookie) => write("ecom_cart", { id, token }, 30 * DAY);
 export const clearCart = () => write("ecom_cart", null, 0);
+
+export const readPayment = async () => (await read<PaymentCookie>("ecom_payment")) ?? undefined;
+export const writePayment = (payment: PaymentCookie) => write("ecom_payment", payment, 30 * DAY);
 
 export async function readPlaced(): Promise<PlacedCookie[]> {
   return (await read<PlacedCookie[]>("ecom_placed")) ?? [];

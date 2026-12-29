@@ -74,6 +74,8 @@ const offers = [
   { method: express, cost: "9.50", countries: ["US"] },
 ];
 const payLater = { id: randomUUID(), name: "Pay later", description: null, provider: "ecom.payments:offline", session_required: false, source_required: false, storefront_adapter: "offline" };
+const card = { id: randomUUID(), name: "Card", description: null, provider: "ecom.stripe:checkout", session_required: true, source_required: false, storefront_adapter: "redirect" };
+const sessions = new Map();
 const carts = new Map();
 const orders = new Map();
 const replays = new Map();
@@ -110,7 +112,7 @@ const itemsOf = (c) => c.items.reduce((sum, l) => sum + cents(l.price) * BigInt(
 const offered = (c) => (c.items.length && c.shipping_address ? offers.filter((o) => o.countries.includes(c.shipping_address.country_code)) : []);
 const chosen = (c) => offered(c).find((o) => o.method.id === c.delivery_method_id);
 const deliveryOf = (c) => cents(chosen(c)?.cost ?? "0.00");
-const settings = { tax_inclusive: false, fee: null };
+const settings = { tax_inclusive: false, fee: null, methods: null };
 const coupons = {
   save10: { id: randomUUID(), name: "Save ten", percent: 10n },
   free: { id: randomUUID(), name: "Free order", percent: 100n },
@@ -238,6 +240,12 @@ function complete(c, expected) {
     Object.assign(c.payments[0], { status: "processing", outcome_unknown: true });
     fail(409, "provider_outcome_unknown");
   }
+  if (forced === "returned") {
+    outcomes.delete(c.id);
+    for (const s of sessions.values()) if (s.cart_id === c.id && s.status === "completed") s.status = "canceled";
+    c.payments = [];
+    fail(422, "out_of_stock");
+  }
   if (forced) {
     outcomes.delete(c.id);
     fail(422, forced, { requirements: [{ code: "ship_address_required", step: "address" }] });
@@ -248,7 +256,7 @@ function complete(c, expected) {
     id: randomUUID(),
     number: `R${1000 + orders.size}`,
     status: "placed",
-    payment_status: c.payments.length ? "authorized" : "none",
+    payment_status: c.payments.some((p) => p.status === "completed") ? "paid" : c.payments.length ? "authorized" : "none",
     fulfillment_status: "unfulfilled",
     cart_id: c.id,
     email: c.email,
@@ -260,12 +268,32 @@ function complete(c, expected) {
     canceled_at: null,
     created_at: now(),
     items: body.items,
-    payments: c.payments.map((p) => ({ ...p, status: "pending" })),
+    payments: c.payments.map((p) => ({ ...p, status: p.status === "completed" ? "completed" : "pending" })),
   };
   for (const l of c.items) findVariant(l.variant_id).v.stock -= l.quantity;
   orders.set(order.id, order);
   Object.assign(c, { completed_at: order.completed_at, order_id: order.id });
   return { kind: "order", order: orderJson(order) };
+}
+
+const sessionJson = ({ return_url: _back, provider: _provider, ...s }) => {
+  const c = carts.get(s.cart_id);
+  const payment = c.payments.find((p) => p.payment_method_id === card.id && s.status === "completed") ?? null;
+  return { ...s, order_id: payment ? c.order_id : null, payment };
+};
+const sessionFor = (c, id) => {
+  const s = sessions.get(id);
+  return s && s.cart_id === c.id ? s : fail(404, "not_found");
+};
+function settle(s) {
+  const c = carts.get(s.cart_id);
+  if (s.status === "completed") return;
+  if (s.provider === "paid") {
+    if (totalOf(c) !== s.amount || c.payments.length) return void (s.status = "canceled");
+    s.status = "completed";
+    c.payments = [{ id: randomUUID(), payment_method_id: card.id, status: "completed", amount: s.amount, currency: "USD", outcome_unknown: false, payment_method: { id: card.id, name: card.name } }];
+  } else if (s.provider === "processing") s.status = "processing";
+  else if (s.provider === "expired") s.status = "canceled";
 }
 
 const routes = [
@@ -356,7 +384,32 @@ const routes = [
     c.items = c.items.filter((l) => l.id !== item);
     return cartJson(c);
   }],
-  ["GET", /^carts\/([^/]+)\/payment_methods$/, ({ params: [id], token }) => (cartFor(id, token), list([payLater]))],
+  ["GET", /^carts\/([^/]+)\/payment_methods$/, ({ params: [id], token }) => {
+    cartFor(id, token);
+    if (settings.methods === "down") fail(503, "provider_unavailable");
+    return list(settings.methods === "none" ? [] : [payLater, card]);
+  }],
+  ["POST", /^carts\/([^/]+)\/payment_sessions$/, ({ params: [id], token, body }) => {
+    const c = editable(cartFor(id, token));
+    if (body.payment_method_id !== card.id) fail(422, "sessions_unsupported");
+    if (!URL.canParse(body.return_url)) fail(422, "invalid_return_url");
+    if (requirements(c).some((r) => r.code !== "payment_required")) fail(422, "checkout_incomplete");
+    const open = [...sessions.values()].find((s) => s.cart_id === c.id && ["pending", "processing"].includes(s.status));
+    if (open && open.amount === totalOf(c) && open.return_url === body.return_url) return [201, sessionJson(open)];
+    if (open) open.status = "expired";
+    const s = { id: randomUUID(), status: "pending", amount: totalOf(c), currency: "USD", payment_method_id: card.id, cart_id: c.id,
+      external_id: `cs_${randomUUID()}`, client_data: {}, expires_at: null, failure_kind: null, return_url: body.return_url, provider: "open" };
+    s.client_data.redirect_url = `${origin}/pay/${s.id}`;
+    sessions.set(s.id, s);
+    return [201, sessionJson(s)];
+  }],
+  ["GET", /^carts\/([^/]+)\/payment_sessions\/([^/]+)$/, ({ params: [id, sid], token }) => sessionJson(sessionFor(cartFor(id, token), sid))],
+  ["POST", /^carts\/([^/]+)\/payment_sessions\/([^/]+)\/complete$/, ({ params: [id, sid], token }) => {
+    const s = sessionFor(cartFor(id, token), sid);
+    if (!["pending", "processing", "completed"].includes(s.status)) fail(409, "session_not_open");
+    settle(s);
+    return sessionJson(s);
+  }],
   ["POST", /^carts\/([^/]+)\/payments$/, ({ params: [id], token, body }) => {
     const c = editable(cartFor(id, token));
     if (body.payment_method_id !== payLater.id || cents(totalOf(c)) <= 0n) fail(422, "validation_error");
@@ -372,7 +425,7 @@ const routes = [
   ["GET", /^orders\/([^/]+)$/, ({ params: [id], token }) => orderJson(orderFor(id, token))],
   ["POST", /^orders\/([^/]+)\/cancel$/, ({ params: [id], token }) => {
     const order = orderFor(id, token);
-    if (order.status !== "placed") fail(422, "not_cancellable");
+    if (order.status !== "placed" || order.payment_status === "paid") fail(422, "not_cancellable");
     for (const l of order.items) findVariant(l.variant_id).v.stock += l.quantity;
     Object.assign(order, { status: "canceled", payment_status: "voided", canceled_at: now() });
     order.payments.forEach((p) => (p.status = "void"));
@@ -395,8 +448,25 @@ function control(body) {
   if (body.codeFailure) cart.codeFailure = body.codeFailure;
   if (body.down !== undefined) cart.down = body.down;
   if (body.settings) Object.assign(settings, body.settings);
+  if (body.session) for (const s of sessions.values()) if (s.cart_id === body.cart && ["pending", "processing"].includes(s.status)) s.provider = body.session;
   if (body.requote) for (const key of Object.keys(cart.rateIds)) cart.rateIds[key] = randomUUID();
   return { ok: true };
+}
+
+// Stands in for the payment provider's hosted page, with the Stripe mock's buttons.
+function hostedPage(res, s, action) {
+  if (!s || s.provider !== "open") {
+    res.writeHead(410, { "content-type": "text/html" });
+    return res.end("<!doctype html><title>Checkout closed</title><p>This checkout is closed.</p>");
+  }
+  if (action) {
+    s.provider = { pay: "paid", cancel: "expired", pending: "processing" }[action];
+    res.writeHead(303, { location: `${s.return_url}?session=${s.id}` });
+    return res.end();
+  }
+  const button = (name, label) => `<form method="post" action="/pay/${s.id}/${name}"><button type="submit" id="${name}">${label}</button></form>`;
+  res.writeHead(200, { "content-type": "text/html" });
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Mock checkout</title></head><body><main><h1>Mock checkout</h1>${button("pay", "Pay")}${button("cancel", "Cancel")}${button("pending", "Pay with delayed method")}</main></body></html>`);
 }
 
 createServer(async (req, res) => {
@@ -413,6 +483,8 @@ createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString();
+  const hosted = url.pathname.match(/^\/pay\/([^/]+)(?:\/(pay|cancel|pending))?$/);
+  if (hosted) return hostedPage(res, sessions.get(hosted[1]), hosted[2]);
   const body = raw ? JSON.parse(raw) : {};
   if (url.pathname === "/_control") return send(200, control(body));
   if (req.headers["x-ecom-api-key"] !== apiKey) return send(401, { error: { code: "invalid_api_key", message: "", details: {}, fields: {} } });

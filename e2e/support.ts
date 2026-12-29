@@ -3,6 +3,8 @@ import { test as base, expect, type Locator, type Page } from "@playwright/test"
 export const live = process.env.E2E_LIVE === "1";
 /** Whether the store serves the delivery offer both the contract fake and `live-run.mjs` set up. */
 export const deliveryFixture = !live || process.env.E2E_DELIVERY_FIXTURE === "1";
+/** Whether the store offers a hosted "Card" payment method backed by a mock payment page. */
+export const paymentFixture = !live || Boolean(process.env.ECOM_DEV_PAYMENT_ORIGIN);
 export const apiUrl = process.env.ECOM_API_URL!;
 export const apiKey = process.env.ECOM_PUBLISHABLE_KEY!;
 export const shop = "/us/en";
@@ -91,10 +93,16 @@ export async function fillAddress(page: Page) {
   for (const [label, value] of Object.entries(fields)) await page.getByLabel(label, { exact: true }).fill(value);
 }
 
+export async function choosePayLater(page: Page) {
+  const payLater = page.getByRole("radio", { name: /Pay later/ });
+  await payLater.check();
+  await expect(payLater).toBeChecked();
+}
+
 export async function fillCheckout(page: Page) {
   await fillAddress(page);
   await deliverySection(page).getByRole("radio").first().check();
-  await expect(page.getByRole("radio", { name: /Pay later/ })).toBeChecked();
+  await choosePayLater(page);
 }
 
 export async function addFirstProduct(page: Page) {

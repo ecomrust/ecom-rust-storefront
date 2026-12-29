@@ -79,6 +79,23 @@ describe("StoreClient", () => {
     expect(calls[3].url.pathname).toBe("/api/v1/store/carts/c/discount_codes/%20.");
   });
 
+  it("creates, reads, and completes a payment session", async () => {
+    const { client, calls } = recorder();
+    const auth = { id: "c", token: "t", idempotencyKey: "k" };
+    await client.createPaymentSession(auth, "m", "https://shop.test/back");
+    await client.getPaymentSession(auth, "s");
+    await client.completePaymentSession(auth, "s", { status: "ok" });
+    expect(calls.map((c) => `${c.init.method} ${c.url.pathname}`)).toEqual([
+      "POST /api/v1/store/carts/c/payment_sessions",
+      "GET /api/v1/store/carts/c/payment_sessions/s",
+      "POST /api/v1/store/carts/c/payment_sessions/s/complete",
+    ]);
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ payment_method_id: "m", return_url: "https://shop.test/back" });
+    expect(JSON.parse(calls[2].init.body as string)).toEqual({ client_data: { status: "ok" } });
+    expect(calls.every((c) => header(c.init, "x-ecom-cart-token") === "t")).toBe(true);
+    expect(header(calls[2].init, "idempotency-key")).toBe("k");
+  });
+
   it("encodes a category permalink as one segment", async () => {
     const { client, calls } = recorder();
     await client.getCategory("shoes/boots");
@@ -115,6 +132,9 @@ describe("StoreClient", () => {
       client.removeItem(auth, ":item_id"),
       client.listPaymentMethods(auth),
       client.createPayment(auth, "m"),
+      client.createPaymentSession(auth, "m", "https://shop.test"),
+      client.getPaymentSession(auth, ":session_id"),
+      client.completePaymentSession(auth, ":session_id", {}),
       client.completeCart(auth, "1.00"),
       client.getOrder(":id", "t"),
       client.cancelOrder(":id", "t"),

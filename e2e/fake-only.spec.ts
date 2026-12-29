@@ -1,4 +1,4 @@
-import { cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, storeApi, test } from "./support";
+import { choosePayLater, cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, storeApi, test } from "./support";
 
 test.skip(live, "needs the contract fake's controls");
 
@@ -96,6 +96,7 @@ test("asks for a new delivery rate when the offered rates changed", async ({ pag
   await expect(page.getByText("Delivery options changed. Choose a delivery rate again.")).toBeVisible();
   await expect(express).not.toBeChecked();
   await express.check();
+  await choosePayLater(page);
   await expect(page.getByRole("button", { name: "Place order" })).toBeEnabled();
 });
 
@@ -203,6 +204,7 @@ test("keeps the form and its input through a kernel outage", async ({ page }) =>
   await control({ cart: id, down: false });
 
   await page.reload();
+  await choosePayLater(page);
   await expect(place).toBeEnabled();
   await control({ cart: id, down: true });
   await applyCode(page, "SAVE10");

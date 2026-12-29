@@ -13,7 +13,10 @@ if (!live) {
   process.env.ECOM_API_URL = `http://127.0.0.1:${fakePort}`;
   process.env.ECOM_PUBLISHABLE_KEY = "pk_fake_storefront_e2e_7f3a9c";
 }
+const baseURL = `http://localhost:${appPort}`;
 const storefrontEnv = {
+  SITE_URL: baseURL,
+  ECOM_DEV_PAYMENT_ORIGIN: live ? (process.env.ECOM_DEV_PAYMENT_ORIGIN ?? "") : process.env.ECOM_API_URL!,
   ECOM_API_URL: process.env.ECOM_API_URL!,
   ECOM_PUBLISHABLE_KEY: process.env.ECOM_PUBLISHABLE_KEY!,
   ECOM_IMAGE_ORIGIN: live ? (process.env.ECOM_IMAGE_ORIGIN ?? "") : "",
@@ -23,7 +26,6 @@ const storefrontEnv = {
   ECOM_DEFAULT_LOCALE: "en",
   NEXT_TELEMETRY_DISABLED: "1",
 };
-const baseURL = `http://localhost:${appPort}`;
 
 export default defineConfig({
   testDir: "./e2e",

@@ -1,5 +1,5 @@
 import type { Page, Route } from "@playwright/test";
-import { applyCode, addFirstProduct, cartToken, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, openCheckout, shop, storeApi, test } from "./support";
+import { applyCode, addFirstProduct, cartToken, choosePayLater, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, openCheckout, shop, storeApi, test } from "./support";
 
 type Kind = "email" | "shipping_address" | "selected_delivery_rate_id" | "submissionKey";
 
@@ -189,6 +189,7 @@ test("saves a lone delivery rate and explains an address without delivery", asyn
   await fillAddress(page);
   await expect(delivery.getByRole("radio", { name: /Standard/ })).toBeChecked();
   await expect.poll(async () => (await kernelCart(page)).fulfillments[0]?.selected_delivery_rate_id).toBeTruthy();
+  await choosePayLater(page);
   await expect(place).toBeEnabled();
 
   await country.fill("FR");

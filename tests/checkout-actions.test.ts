@@ -4,13 +4,16 @@ import { StoreApiError } from "@ecom/sdk";
 const id = (n: number) => `00000000-0000-0000-0000-00000000000${n}`;
 const [cartId, methodId, deliveryId, orderId, submissionKey, shipmentId] = [1, 2, 3, 4, 5, 8].map(id);
 
-const state = vi.hoisted(() => ({ api: {} as Record<string, unknown>, placed: [] as unknown[] }));
+const state = vi.hoisted(() => ({ api: {} as Record<string, unknown>, placed: [] as unknown[], payment: undefined as unknown }));
+vi.mock("@/lib/config", () => ({ getConfig: () => ({ siteUrl: "https://shop.test", devPaymentOrigin: "http://127.0.0.1:12111" }) }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/api/client", () => ({ storeClient: () => state.api }));
 vi.mock("@/lib/api/cookies", () => ({
   readCart: async () => ({ id: "00000000-0000-0000-0000-000000000001", token: "t" }),
   readPlaced: async () => state.placed,
   recordPlaced: async (entry: unknown) => void state.placed.push(entry),
+  readPayment: async () => state.payment,
+  writePayment: async (entry: unknown) => void (state.payment = entry),
 }));
 
 const { applyDiscountCode, cancelOrder, placeOrder, reloadCheckout, removeDiscountCode, saveCheckout, saveDelivery } = await import("@/lib/actions/checkout");
@@ -30,6 +33,18 @@ const shipment = (selected: string | null) => ({
   id: shipmentId, fulfillment_type: "shipping", selected_delivery_rate_id: selected, delivery_rates: [{ id: deliveryId }],
 });
 
+const sessionId = id(9);
+const session = (change: Record<string, unknown> = {}) => ({
+  id: sessionId, status: "pending", amount: "10.00", currency: "USD", cart_id: cartId, order_id: null, payment: null,
+  client_data: { redirect_url: "https://pay.test/s" }, ...change,
+});
+
+function hostedApi(cart: Record<string, unknown> = {}) {
+  const api = fakeApi(cart);
+  api.listPaymentMethods.mockResolvedValue({ data: [{ id: methodId, storefront_adapter: "redirect", session_required: true, source_required: false }] });
+  return api;
+}
+
 function fakeApi(cart: Record<string, unknown> = {}) {
   const api = {
     getCart: vi.fn(async () => ({
@@ -44,6 +59,9 @@ function fakeApi(cart: Record<string, unknown> = {}) {
     updateCart: vi.fn(async () => ({ id: cartId, token: "t" })),
     cancelOrder: vi.fn(async () => ({ id: orderId })),
     createPayment: vi.fn(async () => ({})),
+    createPaymentSession: vi.fn(async (_auth: { idempotencyKey?: string }, _method: string, _url: string) => session()),
+    getPaymentSession: vi.fn(async () => session()),
+    completePaymentSession: vi.fn(async (_auth: { idempotencyKey?: string }, _id: string, _data: Record<string, string>) => session()),
     completeCart: vi.fn(async (_auth: { idempotencyKey?: string }, _total: string) => ({ kind: "order", order: { id: orderId } })),
   };
   state.api = api;
@@ -52,6 +70,7 @@ function fakeApi(cart: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   state.placed = [];
+  state.payment = undefined;
   vi.mocked(revalidatePath).mockClear();
 });
 
@@ -110,6 +129,38 @@ describe("placeOrder", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("hosted payment", () => {
+  it("opens a session that returns to the confirm page", async () => {
+    const api = hostedApi();
+    expect(await placeOrder(input)).toEqual({ ok: true, data: { redirectUrl: "https://pay.test/s" } });
+    expect(api.createPaymentSession).toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: `${submissionKey}:session` }), methodId, `https://shop.test/us/en/confirm-payment/${cartId}`,
+    );
+    expect(state.payment).toEqual({ cart_id: cartId, session_id: sessionId, key: submissionKey });
+    expect(api.createPayment).not.toHaveBeenCalled();
+    expect(api.completeCart).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["payment_unavailable", { client_data: { redirect_url: "http://evil.test/s" } }],
+    ["payment_unavailable", { status: "failed" }],
+    ["cart_changed", { amount: "12.00" }],
+  ])("refuses a session with %s", async (code, change) => {
+    const api = hostedApi();
+    api.createPaymentSession.mockResolvedValueOnce(session(change));
+    expect(await placeOrder(input)).toMatchObject({ ok: false, error: { code } });
+    expect(state.payment).toBeUndefined();
+  });
+
+  it("confirms a payment already under way instead of opening another", async () => {
+    const api = hostedApi();
+    state.payment = { cart_id: cartId, session_id: sessionId, key: submissionKey };
+    api.completePaymentSession.mockResolvedValueOnce(session({ status: "processing" }));
+    expect(await placeOrder(input)).toEqual({ ok: true, data: { redirectUrl: `/us/en/confirm-payment/${cartId}` } });
+    expect(api.createPaymentSession).not.toHaveBeenCalled();
   });
 });
 

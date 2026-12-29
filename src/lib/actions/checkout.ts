@@ -3,10 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { StoreApiError, type Cart, type Order } from "@ecom/sdk";
+import { defaultRegion, prefix } from "@/i18n/routing";
 import { storeClient } from "@/lib/api/client";
-import { readCart, readPlaced, recordPlaced, type CartCookie } from "@/lib/api/cookies";
+import { readCart, readPayment, readPlaced, recordPlaced, writePayment, type CartCookie } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
-import { offlineMethod, openRequirements, paymentState } from "@/lib/checkout/requirements";
+import { isHosted, offeredMethods, openRequirements, paymentRedirect, paymentState } from "@/lib/checkout/requirements";
+import { getConfig } from "@/lib/config";
 import { cleanAddress, emailValid, sectionValid, unsavedSections } from "@/lib/checkout/input";
 import { purchaseToken, toClientCart } from "@/lib/data/cart";
 import { UUID } from "@/lib/utils/ids";
@@ -122,7 +124,73 @@ const placement = z.strictObject({
 
 const settled = (cart: Cart) => cart.payments.find((p) => p.status === "pending" || p.status === "completed");
 
-export async function placeOrder(input: z.input<typeof placement>): Promise<ActionResult<{ orderId: string }>> {
+export type Placed = { orderId: string } | { redirectUrl: string };
+
+const confirmPath = (cartId: string) => `${prefix(defaultRegion())}/confirm-payment/${cartId}`;
+
+async function record(cookie: CartCookie, orderId: string) {
+  await recordPlaced({ cart_id: cookie.id, id: orderId, token: cookie.token });
+  revalidate();
+  return orderId;
+}
+
+async function completeOnce(cookie: CartCookie, key: string, expectedTotal: string) {
+  // The kernel stores a 4xx under its key, so each retry of a busy completion needs a fresh one.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const { order } = await storeClient().completeCart(
+        { ...cookie, idempotencyKey: `${key}:complete:${attempt}` },
+        expectedTotal,
+      );
+      return await record(cookie, order.id);
+    } catch (error) {
+      const code = error instanceof StoreApiError ? error.code : "";
+      if ((code === "completion_in_progress" || code === "idempotency_key_in_progress") && attempt < 5) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+/** Whether the session this browser opened for the cart has already taken or started a payment. */
+async function paying(cookie: CartCookie, key: string): Promise<boolean> {
+  const stored = await readPayment();
+  if (stored?.cart_id !== cookie.id) return false;
+  const api = storeClient();
+  try {
+    let session = await api.getPaymentSession(cookie, stored.session_id);
+    // The shopper may have paid and come back with the browser's Back button.
+    if (session.status === "pending") {
+      session = await api.completePaymentSession({ ...cookie, idempotencyKey: `${key}:recheck` }, session.id, {});
+    }
+    return session.status === "processing" || session.status === "completed";
+  } catch (error) {
+    if (error instanceof StoreApiError && (error.status === 404 || error.code === "session_not_open")) return false;
+    throw error;
+  }
+}
+
+async function openSession(cookie: CartCookie, methodId: string, expectedTotal: string, key: string): Promise<ActionResult<Placed>> {
+  const { siteUrl, devPaymentOrigin } = getConfig();
+  const session = await storeClient().createPaymentSession(
+    { ...cookie, idempotencyKey: `${key}:session` },
+    methodId,
+    `${siteUrl}${confirmPath(cookie.id)}`,
+  );
+  if (toMinor(session.amount) !== toMinor(expectedTotal)) return fail("cart_changed");
+  if (session.status === "processing" || session.status === "completed") {
+    await writePayment({ cart_id: cookie.id, session_id: session.id, key });
+    return { ok: true, data: { redirectUrl: confirmPath(cookie.id) } };
+  }
+  const redirectUrl = session.status === "pending" ? paymentRedirect(session.client_data?.redirect_url, devPaymentOrigin) : undefined;
+  if (!redirectUrl) return fail("payment_unavailable");
+  await writePayment({ cart_id: cookie.id, session_id: session.id, key });
+  return { ok: true, data: { redirectUrl } };
+}
+
+export async function placeOrder(input: z.input<typeof placement>): Promise<ActionResult<Placed>> {
   return run(async () => {
     const parsed = placement.safeParse(input);
     if (!parsed.success) return fail("validation_error");
@@ -136,15 +204,12 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
     if (!cookie) return fail("cart_mismatch");
     const api = storeClient();
     const cart = await api.getCart(cookie);
+    const done = (orderId: string): ActionResult<Placed> => ({ ok: true, data: { orderId } });
 
-    const record = async (orderId: string): Promise<ActionResult<{ orderId: string }>> => {
-      await recordPlaced({ cart_id: cartId, id: orderId, token: cookie.token });
-      revalidate();
-      return { ok: true, data: { orderId } };
-    };
-
-    if (cart.completed_at && cart.order_id) return record(cart.order_id);
+    if (cart.completed_at && cart.order_id) return done(await record(cookie, cart.order_id));
     if (paymentState(cart.payments) === "unknown") return fail("provider_outcome_unknown");
+    // A hosted payment already under way is confirmed, never paid a second time.
+    if (!settled(cart) && (await paying(cookie, submissionKey))) return { ok: true, data: { redirectUrl: confirmPath(cartId) } };
 
     if (!settled(cart) && paymentState(cart.payments) !== "processing") {
       // Complete only the details the shopper saw on the form.
@@ -160,31 +225,17 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
         if (!paymentMethodId) return fail("checkout_incomplete", "checkout_incomplete", {
           details: { requirements: [{ code: "payment_required", step: "payment" }] },
         });
-        const offline = offlineMethod((await api.listPaymentMethods(cookie)).data);
-        if (offline?.id !== paymentMethodId) return fail("checkout_incomplete", "checkout_incomplete", {
+        const methods = (await api.listPaymentMethods(cookie)).data;
+        const method = offeredMethods(methods, Boolean(getConfig().siteUrl)).find((m) => m.id === paymentMethodId);
+        if (!method) return fail("checkout_incomplete", "checkout_incomplete", {
           details: { requirements: [{ code: "payment_method_unavailable", step: "payment" }] },
         });
+        if (isHosted(method)) return openSession(cookie, method.id, expectedTotal, submissionKey);
         await api.createPayment({ ...cookie, idempotencyKey: `${submissionKey}:payment` }, paymentMethodId);
       }
     }
 
-    // The kernel stores a 4xx under its key, so each retry of a busy completion needs a fresh one.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const { order } = await api.completeCart(
-          { ...cookie, idempotencyKey: `${submissionKey}:complete:${attempt}` },
-          expectedTotal,
-        );
-        return record(order.id);
-      } catch (error) {
-        const code = error instanceof StoreApiError ? error.code : "";
-        if ((code === "completion_in_progress" || code === "idempotency_key_in_progress") && attempt < 5) {
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-          continue;
-        }
-        throw error;
-      }
-    }
+    return done(await completeOnce(cookie, submissionKey, expectedTotal));
   });
 }
 

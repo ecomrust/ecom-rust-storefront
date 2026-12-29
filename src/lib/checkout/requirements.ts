@@ -36,6 +36,17 @@ export function paymentState(payments: Payment[]): "unknown" | "processing" | un
   return undefined;
 }
 
-/** Only the bundled offline adapter is offered. */
-export const offlineMethod = (methods: PaymentMethod[]) =>
-  methods.find((m) => !m.session_required && !m.source_required && m.storefront_adapter === "offline");
+export const isHosted = (m: PaymentMethod) => m.session_required && !m.source_required && m.storefront_adapter === "redirect";
+
+/** The offline and hosted redirect adapters this storefront can drive. */
+export const offeredMethods = (methods: PaymentMethod[], hosted: boolean) =>
+  methods.filter((m) => (!m.session_required && !m.source_required && m.storefront_adapter === "offline") || (hosted && isHosted(m)));
+
+/** A payment page the browser may open: https, or plain http on the configured development origin. */
+export function paymentRedirect(raw: unknown, devOrigin?: string): string | undefined {
+  if (typeof raw !== "string" || !URL.canParse(raw)) return undefined;
+  const url = new URL(raw);
+  if (url.username || url.password) return undefined;
+  if (url.protocol === "https:" || (url.protocol === "http:" && devOrigin && url.origin === devOrigin)) return url.href;
+  return undefined;
+}
