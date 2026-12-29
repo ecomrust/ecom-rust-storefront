@@ -107,6 +107,29 @@ export interface Payment {
   payment_method: { id: string; name: string };
 }
 
+export type FulfillmentType = "shipping" | "pickup" | "digital";
+
+export interface DeliveryRate {
+  id: string;
+  delivery_method_id: string;
+  name: string;
+  cost: Decimal;
+  total: Decimal;
+  selected: boolean;
+  /** A calendar date such as "2027-01-04". */
+  estimated_delivery_date: string | null;
+}
+
+export interface CartFulfillment {
+  id: string;
+  fulfillment_type: FulfillmentType;
+  currency: string;
+  cost: Decimal;
+  total: Decimal;
+  selected_delivery_rate_id: string | null;
+  delivery_rates: DeliveryRate[];
+}
+
 export interface Cart {
   id: string;
   email: string | null;
@@ -126,6 +149,7 @@ export interface Cart {
   requirements: Requirement[];
   items: Line[];
   payments: Payment[];
+  fulfillments: CartFulfillment[];
 }
 
 export interface CreatedCart extends Cart {
@@ -142,7 +166,9 @@ export interface DeliveryMethod {
   id: string;
   name: string;
   code: string | null;
-  fulfillment_type: string;
+  fulfillment_type: FulfillmentType;
+  estimated_transit_business_days_min: number | null;
+  estimated_transit_business_days_max: number | null;
   is_default: boolean;
 }
 

@@ -1,13 +1,13 @@
 import type { Page, Route } from "@playwright/test";
-import { addFirstProduct, cartToken, expect, fillCheckout, openCheckout, shop, storeApi, test } from "./support";
+import { addFirstProduct, cartToken, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, openCheckout, shop, storeApi, test } from "./support";
 
-type Kind = "email" | "shipping_address" | "delivery_method_id" | "submissionKey";
+type Kind = "email" | "shipping_address" | "selected_delivery_rate_id" | "submissionKey";
 
 function kindOf(route: Route): Kind | "reload" | undefined {
   const request = route.request();
   if (request.method() !== "POST" || !request.headers()["next-action"]) return undefined;
   const body = request.postData() ?? "";
-  for (const kind of ["submissionKey", "email", "shipping_address", "delivery_method_id"] as const) {
+  for (const kind of ["submissionKey", "email", "shipping_address", "selected_delivery_rate_id"] as const) {
     if (body.includes(`"${kind}"`)) return kind;
   }
   return body ? "reload" : undefined;
@@ -70,6 +70,7 @@ test("Place order resends a failed address save and never submits the old one", 
   await page.getByLabel("Email", { exact: true }).fill("third@example.com");
   await expect.poll(async () => (await kernelCart(page)).email).toBe("third@example.com");
   await expect(banner).toBeVisible();
+  await expect(deliverySection(page).getByText("Could not load delivery rates. Retry or check the shipping address.")).toBeVisible();
 
   await place.click();
   await expect.poll(() => actions.sent.filter((k) => k === "shipping_address").length).toBeGreaterThan(2);
@@ -87,7 +88,7 @@ test("Place order resends a failed address save and never submits the old one", 
 test("Place order retries a failed delivery method save", async ({ page }) => {
   const actions = await intercept(page);
   await openCheckout(page);
-  actions.fail("delivery_method_id");
+  actions.fail("selected_delivery_rate_id");
   await fillCheckout(page);
   const banner = page.getByText(unreachable);
   await expect(banner).toBeVisible();
@@ -97,11 +98,11 @@ test("Place order retries a failed delivery method save", async ({ page }) => {
 
   const place = page.getByRole("button", { name: "Place order" });
   await place.click();
-  await expect.poll(() => actions.sent.filter((k) => k === "delivery_method_id").length).toBe(2);
+  await expect.poll(() => actions.sent.filter((k) => k === "selected_delivery_rate_id").length).toBe(2);
   await expect(place).toBeEnabled();
   expect(actions.sent).not.toContain("submissionKey");
 
-  actions.heal("delivery_method_id");
+  actions.heal("selected_delivery_rate_id");
   // Stop at the placement call once the resave has landed.
   actions.fail("submissionKey");
   await place.click();
@@ -139,4 +140,66 @@ test("the cart drawer finds a cart started in another tab", async ({ page, conte
   await addFirstProduct(await context.newPage());
   await page.getByRole("link", { name: "Open cart" }).click();
   await expect(page.getByRole("dialog", { name: "Cart" }).getByText("1 item")).toBeVisible();
+});
+
+test("loads delivery rates after an address and retries a failed load", async ({ page }) => {
+  const actions = await intercept(page);
+  await openCheckout(page);
+  const delivery = deliverySection(page);
+  await expect(delivery.getByText("Enter your shipping address to see delivery rates.")).toBeVisible();
+  await expect(delivery.getByRole("radio")).toHaveCount(0);
+
+  const release = actions.hold("shipping_address");
+  await fillAddress(page);
+  await expect(delivery.getByText("Loading delivery rates")).toBeVisible();
+  await expect.poll(() => actions.sent).toContain("shipping_address");
+  release();
+  await expect(delivery.getByRole("radio").first()).toBeVisible();
+
+  actions.fail("shipping_address");
+  await page.getByLabel("City", { exact: true }).fill("Dallas");
+  await expect(delivery.getByText("Could not load delivery rates. Retry or check the shipping address.")).toBeVisible();
+  await expectNoOverflow(page);
+  actions.heal("shipping_address");
+  await delivery.getByRole("button", { name: "Retry delivery rates" }).click();
+  await expect(delivery.getByRole("radio").first()).toBeVisible();
+  expect((await kernelCart(page)).shipping_address.city).toBe("Dallas");
+});
+
+test("marks delivery busy while a chosen rate saves", async ({ page }) => {
+  const actions = await intercept(page);
+  await openCheckout(page);
+  const delivery = deliverySection(page);
+  const release = actions.hold("selected_delivery_rate_id");
+  await fillAddress(page);
+  await delivery.getByRole("radio").first().check();
+  await expect.poll(() => actions.sent).toContain("selected_delivery_rate_id");
+  await expect(delivery).toHaveAttribute("aria-busy", "true");
+  release();
+  await expect(delivery).not.toHaveAttribute("aria-busy");
+});
+
+test("saves a lone delivery rate and explains an address without delivery", async ({ page }) => {
+  test.skip(!deliveryFixture, "needs the seeded delivery offer");
+  await openCheckout(page);
+  const delivery = deliverySection(page);
+  const country = page.getByLabel("Country code", { exact: true });
+  const place = page.getByRole("button", { name: "Place order" });
+  await country.fill("CA");
+  await fillAddress(page);
+  await expect(delivery.getByRole("radio", { name: /Standard/ })).toBeChecked();
+  await expect.poll(async () => (await kernelCart(page)).fulfillments[0]?.selected_delivery_rate_id).toBeTruthy();
+  await expect(place).toBeEnabled();
+
+  await country.fill("FR");
+  await expect(delivery.getByText("No delivery options for this address")).toBeVisible();
+  await expect(delivery.getByText("Check the address or try a different one.")).toBeVisible();
+  await expect(place).toBeDisabled();
+  await expectNoOverflow(page);
+
+  await country.fill("CA");
+  await expect(delivery.getByRole("radio", { name: /Standard/ })).toBeChecked();
+  await expect.poll(async () => (await kernelCart(page)).fulfillments[0]?.selected_delivery_rate_id).toBeTruthy();
+  await place.click();
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
 });

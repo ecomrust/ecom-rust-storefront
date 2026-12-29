@@ -18,6 +18,7 @@ const storefrontEnv = {
   ECOM_PUBLISHABLE_KEY: process.env.ECOM_PUBLISHABLE_KEY!,
   ECOM_IMAGE_ORIGIN: live ? (process.env.ECOM_IMAGE_ORIGIN ?? "") : "",
   ECOM_COOKIE_SECRET: randomBytes(32).toString("hex"),
+  ECOM_TRUSTED_PROXY_HOPS: live ? (process.env.ECOM_TRUSTED_PROXY_HOPS ?? "") : "1",
   ECOM_DEFAULT_COUNTRY: "us",
   ECOM_DEFAULT_LOCALE: "en",
   NEXT_TELEMETRY_DISABLED: "1",

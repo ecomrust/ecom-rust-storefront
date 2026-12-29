@@ -38,7 +38,3 @@ export async function purchaseToken(orderId: string): Promise<string | undefined
     throw error;
   }
 }
-
-export async function getDeliveryMethods() {
-  return (await storeClient().listDeliveryMethods()).data;
-}

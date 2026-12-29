@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { addFirstProduct, apiKey, apiUrl, cartToken, expect, expectNoOverflow, fillCheckout, live, openCheckout, shop, storeApi, test } from "./support";
+import { addFirstProduct, apiKey, apiUrl, cartToken, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, storeApi, test } from "./support";
 
 test("browses the catalog and shows the empty search state", async ({ page }, info) => {
   const store = await storeApi("/store");
@@ -132,6 +132,37 @@ test("completes a Pay later purchase and cancels it after a reload", async ({ pa
   await expect(page.getByRole("heading", { level: 1, name: "Products" })).toBeVisible();
   await expect(page.getByTestId("cart-count")).toHaveCount(0);
   expect(traffic.responses.some((body) => body.includes(token))).toBe(false);
+});
+
+test("charges the delivery rate the shopper chooses", async ({ page }) => {
+  test.skip(!deliveryFixture, "needs the seeded delivery offer");
+  await openCheckout(page);
+  const { id, token } = await cartToken(page);
+  const delivery = deliverySection(page);
+  await fillAddress(page);
+  const standard = delivery.getByRole("radio", { name: /Standard/ });
+  const express = delivery.getByRole("radio", { name: /Express/ });
+  await expect(express).toBeVisible();
+  await expect(standard).not.toBeChecked();
+  await expect(express).not.toBeChecked();
+  await expect(express).toHaveAccessibleName(/\$9\.50.*Estimated delivery/);
+  await expect(page.getByRole("button", { name: "Place order" })).toBeDisabled();
+
+  await express.check();
+  const summary = page.getByRole("complementary", { name: "Order summary" });
+  await expect(summary.getByText("$9.50")).toBeVisible();
+  const cart = await storeApi(`/carts/${id}`, { token });
+  const chosen = cart.fulfillments[0].delivery_rates.find((rate: { selected: boolean }) => rate.selected);
+  expect(chosen.name).toBe("Express");
+  await expectNoOverflow(page);
+
+  await page.reload();
+  await expect(express).toBeChecked();
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByText("$9.50")).toBeVisible();
+  const order = await storeApi(`/orders/${page.url().split("/").at(-1)}`, { token });
+  expect(order.delivery_total).toMatch(/^9\.50*$/);
 });
 
 test("ships no secrets in client bundles", async ({ page }) => {

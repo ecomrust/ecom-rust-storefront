@@ -1,0 +1,174 @@
+// Runs the storefront browser tests against a private ecom kernel on a temporary SQLite database.
+// Usage: ECOM_BIN=/path/to/ecom node e2e/live-run.mjs [playwright args]
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const bin = process.env.ECOM_BIN;
+if (!bin) {
+  console.error("Set ECOM_BIN to an ecom kernel binary.");
+  process.exit(1);
+}
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const freePort = () =>
+  new Promise((done) => {
+    const server = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => done(port));
+    });
+  });
+
+const dir = mkdtempSync(join(tmpdir(), "ecom-storefront-e2e-"));
+const port = await freePort();
+const origin = `http://127.0.0.1:${port}`;
+const database = `sqlite://${dir}/ecom.sqlite?mode=rwc`;
+const env = {
+  ...process.env,
+  ECOM_MODE: "development",
+  ECOM_DATABASE__URL: database,
+  ECOM_DATABASE__MIGRATION_URL: database,
+  ECOM_SERVER__BIND: `127.0.0.1:${port}`,
+  ECOM_SERVER__PUBLIC_URL: origin,
+  ECOM_FILES_ROOT: join(dir, "files"),
+};
+
+function cli(...args) {
+  const run = spawnSync(resolve(bin), args, { cwd: dir, env, encoding: "utf8" });
+  if (run.status !== 0) throw new Error(`ecom ${args[0]} failed: ${run.stderr || run.error}`);
+  return run.stdout.trim();
+}
+
+let kernel;
+let tests;
+let log = "";
+
+async function stop() {
+  if (kernel && kernel.exitCode === null && kernel.signalCode === null) {
+    const gone = new Promise((done) => kernel.once("exit", done));
+    kernel.kill("SIGTERM");
+    const timer = setTimeout(() => kernel.kill("SIGKILL"), 5000);
+    await gone;
+    clearTimeout(timer);
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, async () => {
+    tests?.kill(signal);
+    await stop();
+    process.exit(1);
+  });
+}
+
+async function api(method, path, headers = {}, body) {
+  const response = await fetch(`${origin}/api/v1${path}`, {
+    method,
+    headers: { "content-type": "application/json", "idempotency-key": randomUUID(), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const out = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(`${method} ${path} answered ${response.status}: ${JSON.stringify(out?.error)}`);
+  return out;
+}
+
+async function setupToken() {
+  const end = Date.now() + 120_000;
+  while (Date.now() < end) {
+    if (kernel.exitCode !== null) throw new Error(`kernel exited: ${log}`);
+    const token = log.match(/Setup URL: \S+token=(\S+)/)?.[1];
+    if (token && (await fetch(`${origin}/health/live`).then((r) => r.ok, () => false))) return token;
+    await sleep(100);
+  }
+  throw new Error(`kernel did not start: ${log}`);
+}
+
+/** Seeds the same delivery offer the contract fake serves: two rates in the US, one in Canada, none elsewhere. */
+async function seed(setup_token) {
+  const session = await api("POST", "/admin/auth/setup", {}, {
+    setup_token,
+    email: "owner@example.com",
+    password: randomBytes(18).toString("base64url"),
+    first_name: "Ada",
+    last_name: "Owner",
+    store_name: "Live Goods",
+    country_code: "US",
+  });
+  const bearer = { authorization: `Bearer ${session.access_token}` };
+  const me = await api("GET", "/admin/me", bearer);
+  const staff = { ...bearer, "x-ecom-store-id": me.stores[0].id };
+  const admin = (method, path, body) => api(method, `/admin${path}`, staff, body);
+
+  const category = await admin("POST", "/categories", { name: "Apparel" });
+  const product = await admin("POST", "/products", {
+    name: "Linen Shirt",
+    sku: "LIN-1",
+    price: { amount: "25.00" },
+    stock: 500,
+    category_ids: [category.id],
+  });
+  await admin("POST", `/products/${product.id}/activate`, {});
+
+  const north = await admin("POST", "/delivery_zones", { name: "North America", members: ["US", "CA"] });
+  const us = await admin("POST", "/delivery_zones", { name: "United States", members: ["US"] });
+  const standard = (await admin("GET", "/delivery_methods")).data.find((m) => m.fulfillment_type === "shipping");
+  await admin("PATCH", `/delivery_methods/${standard.id}`, {
+    name: "Standard",
+    delivery_zone_id: north.id,
+    calculator: { kind: "flat_rate", amount: "0.00" },
+    estimated_transit_business_days_min: 3,
+    estimated_transit_business_days_max: 5,
+    storefront_visible: true,
+  });
+  await admin("POST", "/delivery_methods", {
+    name: "Express",
+    fulfillment_type: "shipping",
+    delivery_zone_id: us.id,
+    calculator: { kind: "flat_rate", amount: "9.50" },
+    estimated_transit_business_days_min: 1,
+    estimated_transit_business_days_max: 2,
+    storefront_visible: true,
+  });
+
+  // Only a server-side key may forward the shopper's address.
+  const key = cli("api-keys", "create", "--name", "storefront", "--kind", "publishable", "--server-side").match(/pk_\S+/)?.[0];
+  if (!key) throw new Error("ecom api-keys create printed no publishable key");
+  const store = await api("GET", "/store/store", { "x-ecom-api-key": key });
+  if (!store.server_side_key) throw new Error("the storefront key is not server-side");
+  return key;
+}
+
+let code = 1;
+try {
+  cli("migrate");
+  kernel = spawn(resolve(bin), ["server"], { cwd: dir, env });
+  kernel.stdout.on("data", (chunk) => (log += chunk));
+  kernel.stderr.on("data", (chunk) => (log += chunk));
+  const key = await seed(await setupToken());
+  const args = process.argv.slice(2);
+  tests = spawn("npm", ["run", "e2e", ...(args.length ? ["--", ...args] : [])], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      E2E_LIVE: "1",
+      E2E_DELIVERY_FIXTURE: "1",
+      E2E_PORT: process.env.E2E_PORT || String(await freePort()),
+      ECOM_API_URL: origin,
+      ECOM_PUBLISHABLE_KEY: key,
+      ECOM_IMAGE_ORIGIN: "",
+      ECOM_TRUSTED_PROXY_HOPS: "1",
+    },
+  });
+  code = await new Promise((done) => tests.once("exit", (status) => done(status ?? 1)));
+} catch (error) {
+  console.error(error);
+} finally {
+  await stop();
+}
+process.exit(code);

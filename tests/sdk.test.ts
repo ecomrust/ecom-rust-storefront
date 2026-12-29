@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 import { StoreApiError, StoreClient } from "@ecom/sdk";
 import openapi from "../sdk/typescript/openapi.json";
 
-function recorder(respond: () => Response = () => Response.json({})) {
+function recorder(respond: () => Response = () => Response.json({}), buyerIp?: () => Promise<string | undefined>) {
   const calls: { url: URL; init: RequestInit }[] = [];
   const client = new StoreClient({
     baseUrl: "http://kernel.test/",
     apiKey: "pk_test",
+    buyerIp,
     fetch: (async (url: URL, init: RequestInit) => {
       calls.push({ url, init });
       return respond();
@@ -40,6 +41,28 @@ describe("StoreClient", () => {
     expect(JSON.parse(calls[1].init.body as string)).toEqual({ expected_total: "10.00" });
   });
 
+  it("sends the buyer address only when one is known", async () => {
+    const addresses = ["203.0.113.7", undefined];
+    const { client, calls } = recorder(undefined, async () => addresses.shift());
+    await client.getStore();
+    await client.createCart();
+    expect(header(calls[0].init, "x-ecom-buyer-ip")).toBe("203.0.113.7");
+    expect(header(calls[1].init, "x-ecom-buyer-ip")).toBeUndefined();
+  });
+
+  it("lists delivery methods by type and selects a cart delivery rate", async () => {
+    const fulfillments = [{ id: "f", selected_delivery_rate_id: "r", delivery_rates: [{ id: "r", selected: true }] }];
+    const { client, calls } = recorder(() => Response.json({ fulfillments }));
+    await client.listDeliveryMethods("shipping");
+    const cart = await client.selectDeliveryRate({ id: "c", token: "t" }, "f", "r");
+    expect(calls[0].url.searchParams.get("filter[fulfillment_type][eq]")).toBe("shipping");
+    expect(calls[1].init.method).toBe("PATCH");
+    expect(calls[1].url.pathname).toBe("/api/v1/store/carts/c/fulfillments/f");
+    expect(header(calls[1].init, "x-ecom-cart-token")).toBe("t");
+    expect(JSON.parse(calls[1].init.body as string)).toEqual({ selected_delivery_rate_id: "r" });
+    expect(cart.fulfillments[0].selected_delivery_rate_id).toBe("r");
+  });
+
   it("encodes a category permalink as one segment", async () => {
     const { client, calls } = recorder();
     await client.getCategory("shoes/boots");
@@ -68,6 +91,7 @@ describe("StoreClient", () => {
       client.createCart(),
       client.getCart(auth),
       client.updateCart(auth, {}),
+      client.selectDeliveryRate(auth, ":fulfillment_id", "r"),
       client.addItem(auth, "v", 1),
       client.updateItem(auth, ":item_id", 1),
       client.removeItem(auth, ":item_id"),

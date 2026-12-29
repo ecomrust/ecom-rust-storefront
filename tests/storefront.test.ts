@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Cart, Payment, PaymentMethod, ProductDetail } from "@ecom/sdk/types";
 import { errorCopy, messagesFor } from "@/i18n";
+import { forwardedAddress } from "@/lib/api/client";
 import { sign, verify } from "@/lib/api/cookies";
-import { addressErrors, cartValues, serverFieldErrors, unsavedSections, type AddressForm } from "@/lib/checkout/input";
+import { addressErrors, cartValues, deliveryChoice, sectionValid, serverFieldErrors, unsavedSections, type AddressForm } from "@/lib/checkout/input";
 import { offlineMethod, openRequirements, paymentState, sectionFor } from "@/lib/checkout/requirements";
 import { parseConfig } from "@/lib/config";
 import { toClientCart } from "@/lib/data/cart";
@@ -43,6 +44,21 @@ describe("cookies and config", () => {
     expect(parseConfig({ ...env, ECOM_IMAGE_ORIGIN: "https://img.test/files" }).imageOrigins).toEqual(["http://k", "https://img.test"]);
   });
 
+  it("reads the buyer address only from trusted proxy hops", () => {
+    const env = { ECOM_API_URL: "http://k", ECOM_PUBLISHABLE_KEY: "pk", ECOM_COOKIE_SECRET: secret };
+    expect(parseConfig(env).trustedProxyHops).toBe(0);
+    expect(parseConfig({ ...env, ECOM_TRUSTED_PROXY_HOPS: "2" }).trustedProxyHops).toBe(2);
+    expect(() => parseConfig({ ...env, ECOM_TRUSTED_PROXY_HOPS: "-1" })).toThrow(/ECOM_TRUSTED_PROXY_HOPS/);
+    const chain = "198.51.100.1, 203.0.113.7, 10.0.0.2";
+    expect(forwardedAddress(chain, 0)).toBeUndefined();
+    expect(forwardedAddress(chain, 2)).toBe("203.0.113.7");
+    expect(forwardedAddress(chain, 4)).toBeUndefined();
+    expect(forwardedAddress("2001:db8::1", 1)).toBe("2001:db8::1");
+    expect(forwardedAddress("fe80::1%eth0", 1)).toBeUndefined();
+    expect(forwardedAddress("unknown", 1)).toBeUndefined();
+    expect(forwardedAddress(null, 1)).toBeUndefined();
+  });
+
   it("never sends the cart token to the client", () => {
     expect(toClientCart({ id: "c", token: "t" } as unknown as Cart)).toEqual({ id: "c" });
   });
@@ -69,11 +85,24 @@ describe("checkout", () => {
   });
 
   it("compares form values with what the kernel stores", () => {
-    const cart = { email: "a@b.co", delivery_method_id: "d", shipping_address: { id: "x", city: "C", country_code: "US", address2: null } } as unknown as Cart;
+    const fulfillments = [{ id: "f", fulfillment_type: "shipping", selected_delivery_rate_id: "d", delivery_rates: [{ id: "d" }, { id: "e" }] }];
+    const cart = { email: "a@b.co", fulfillments, shipping_address: { id: "x", city: "C", country_code: "US", address2: null } } as unknown as Cart;
     const values = cartValues(cart);
     expect(unsavedSections(cart, { ...values, email: " A@B.co " })).toEqual([]);
-    expect(unsavedSections(cart, { ...values, address: { ...values.address, postal_code: "2" }, delivery: "e" })).toEqual(["address", "delivery"]);
+    expect(unsavedSections(cart, { ...values, address: { ...values.address, postal_code: "2" }, delivery: { f: "e" } })).toEqual(["address", "delivery"]);
     expect(serverFieldErrors({ "shipping_address.city": ["is invalid"], other: ["x"] })).toEqual({ city: "is invalid" });
+  });
+
+  it("keeps offered delivery choices and preselects only a lone rate", () => {
+    const parcel = (id: string, rates: string[], selected: string | null = null, fulfillment_type = "shipping") =>
+      ({ id, fulfillment_type, selected_delivery_rate_id: selected, delivery_rates: rates.map((r) => ({ id: r })) });
+    const cart = { fulfillments: [parcel("a", ["1"]), parcel("b", ["2", "3"]), parcel("c", ["4", "5"], "5"), parcel("d", ["6"], null, "digital")] } as unknown as Cart;
+    expect(deliveryChoice(cart)).toEqual({ a: "1", b: "", c: "5" });
+    expect(deliveryChoice(cart, { b: "3", c: "gone" })).toEqual({ a: "1", b: "3", c: "5" });
+    const values = cartValues(cart);
+    expect(sectionValid("delivery", { ...values, delivery: deliveryChoice(cart) })).toBe(false);
+    expect(sectionValid("delivery", { ...values, delivery: {} })).toBe(false);
+    expect(sectionValid("delivery", { ...values, delivery: deliveryChoice(cart, { b: "2" }) })).toBe(true);
   });
 
   it("offers only the offline adapter", () => {

@@ -1,4 +1,4 @@
-import { control, expect, expectNoOverflow, fillCheckout, live, openCheckout, shop, test } from "./support";
+import { control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, test } from "./support";
 
 test.skip(live, "needs the contract fake's controls");
 
@@ -84,4 +84,17 @@ test("shows kernel field errors on the matching checkout input", async ({ page }
   await expect(page.getByRole("button", { name: "Place order" })).toBeEnabled();
   await expect(email).toHaveAttribute("aria-invalid", "true");
   await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+});
+
+test("asks for a new delivery rate when the offered rates changed", async ({ page }) => {
+  const { cartId } = await openCheckout(page);
+  await fillAddress(page);
+  const express = deliverySection(page).getByRole("radio", { name: /Express/ });
+  await expect(express).toBeVisible();
+  await control({ cart: cartId, requote: true });
+  await express.click();
+  await expect(page.getByText("Delivery options changed. Choose a delivery rate again.")).toBeVisible();
+  await expect(express).not.toBeChecked();
+  await express.check();
+  await expect(page.getByRole("button", { name: "Place order" })).toBeEnabled();
 });

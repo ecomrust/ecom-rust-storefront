@@ -1,13 +1,15 @@
 import { test as base, expect, type Page } from "@playwright/test";
 
 export const live = process.env.E2E_LIVE === "1";
+/** Whether the store serves the delivery offer both the contract fake and `live-run.mjs` set up. */
+export const deliveryFixture = !live || process.env.E2E_DELIVERY_FIXTURE === "1";
 export const apiUrl = process.env.ECOM_API_URL!;
 export const apiKey = process.env.ECOM_PUBLISHABLE_KEY!;
 export const shop = "/us/en";
 
 export async function storeApi(path: string, init: { method?: string; body?: unknown; token?: string } = {}) {
   const method = init.method ?? "GET";
-  const headers: Record<string, string> = { "x-ecom-api-key": apiKey, "content-type": "application/json" };
+  const headers: Record<string, string> = { "x-ecom-api-key": apiKey, "content-type": "application/json", "x-ecom-buyer-ip": "192.0.2.1" };
   if (init.token) headers["x-ecom-cart-token"] = init.token;
   if (method !== "GET") headers["idempotency-key"] = crypto.randomUUID();
   const response = await fetch(`${apiUrl}/api/v1/store${path}`, {
@@ -75,7 +77,9 @@ export async function expectNoOverflow(page: Page) {
   expect(overflow).toBeLessThanOrEqual(0);
 }
 
-export async function fillCheckout(page: Page) {
+export const deliverySection = (page: Page) => page.getByRole("group", { name: "Delivery method" });
+
+export async function fillAddress(page: Page) {
   const fields: Record<string, string> = {
     Email: "shopper@example.com",
     "First name": "Ada",
@@ -85,7 +89,11 @@ export async function fillCheckout(page: Page) {
     "Postal code": "78701",
   };
   for (const [label, value] of Object.entries(fields)) await page.getByLabel(label, { exact: true }).fill(value);
-  await page.getByRole("group", { name: "Delivery method" }).getByRole("radio").check();
+}
+
+export async function fillCheckout(page: Page) {
+  await fillAddress(page);
+  await deliverySection(page).getByRole("radio").first().check();
   await expect(page.getByRole("radio", { name: /Pay later/ })).toBeChecked();
 }
 

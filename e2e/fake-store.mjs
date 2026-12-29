@@ -1,6 +1,7 @@
 // In-memory stand-in for the kernel Store API, using its routes, field names and error codes.
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { isIP } from "node:net";
 
 const port = Number(process.env.FAKE_STORE_PORT || 4010);
 const apiKey = process.env.ECOM_PUBLISHABLE_KEY;
@@ -62,7 +63,16 @@ product("Limited Mug", [["9.00", 2]], { category: null });
 product("Sample Scarf", [["15.00", 100, [size.values[0].id]], [null, 100, [size.values[1].id]]], { options: [size] });
 for (let i = 1; i <= 22; i++) product(`Pantry Item ${i}`, [["3.00", 50]], { category: null });
 
-const delivery = { id: randomUUID(), name: "Standard", code: "standard", fulfillment_type: "shipping", is_default: true };
+const method = (name, is_default, min, max) => ({
+  id: randomUUID(), name, code: name.toLowerCase(), fulfillment_type: "shipping",
+  estimated_transit_business_days_min: min, estimated_transit_business_days_max: max, is_default,
+});
+const delivery = method("Standard", true, 3, 5);
+const express = method("Express", false, 1, 2);
+const offers = [
+  { method: delivery, cost: "0.00", countries: ["US", "CA"] },
+  { method: express, cost: "9.50", countries: ["US"] },
+];
 const payLater = { id: randomUUID(), name: "Pay later", description: null, provider: "ecom.payments:offline", session_required: false, source_required: false, storefront_adapter: "offline" };
 const carts = new Map();
 const orders = new Map();
@@ -96,7 +106,23 @@ const lineJson = (l) => {
   const { p, v } = findVariant(l.variant_id);
   return { id: l.id, variant_id: v.id, product_id: p.id, quantity: l.quantity, price: l.price, amount: decimal(cents(l.price) * BigInt(l.quantity)), name: p.name, sku: v.sku, options_text: v.options_text };
 };
-const totalOf = (c) => decimal(c.items.reduce((sum, l) => sum + cents(l.price) * BigInt(l.quantity), 0n));
+const itemsOf = (c) => c.items.reduce((sum, l) => sum + cents(l.price) * BigInt(l.quantity), 0n);
+const offered = (c) => (c.items.length && c.shipping_address ? offers.filter((o) => o.countries.includes(c.shipping_address.country_code)) : []);
+const chosen = (c) => offered(c).find((o) => o.method.id === c.delivery_method_id);
+const deliveryOf = (c) => cents(chosen(c)?.cost ?? "0.00");
+const totalOf = (c) => decimal(itemsOf(c) + deliveryOf(c));
+const inDays = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+
+function fulfillments(c) {
+  const rates = offered(c).map(({ method: m, cost }) => ({
+    id: c.rateIds[m.id], delivery_method_id: m.id, name: m.name, cost, total: cost,
+    selected: m.id === c.delivery_method_id, estimated_delivery_date: inDays(m.estimated_transit_business_days_max),
+  }));
+  if (!rates.length) return [];
+  const selected = rates.find((rate) => rate.selected);
+  const cost = selected?.cost ?? "0.00";
+  return [{ id: c.fulfillmentId, fulfillment_type: "shipping", currency: "USD", cost, total: cost, selected_delivery_rate_id: selected?.id ?? null, delivery_rates: rates }];
+}
 
 function requirements(c) {
   const out = [];
@@ -105,7 +131,8 @@ function requirements(c) {
   if (c.items.some((l) => findVariant(l.variant_id).p.archived)) need("cart", "not_orderable");
   if (!c.email) need("address", "email_required");
   if (c.items.length && !c.shipping_address) need("address", "ship_address_required");
-  if (c.items.length && !c.delivery_method_id) need("delivery", "delivery_method_required");
+  if (c.items.length && c.shipping_address && !offered(c).length) need("delivery", "delivery_unavailable");
+  else if (c.items.length && !c.delivery_method_id) need("delivery", "delivery_method_required");
   if (cents(totalOf(c)) > 0n && !c.payments.length) need("payment", "payment_required");
   return out;
 }
@@ -116,8 +143,8 @@ function cartJson(c, token = null) {
     token,
     email: c.email,
     currency: "USD",
-    item_total: totalOf(c),
-    delivery_total: "0.00",
+    item_total: decimal(itemsOf(c)),
+    delivery_total: decimal(deliveryOf(c)),
     total: totalOf(c),
     total_quantity: c.items.reduce((n, l) => n + l.quantity, 0),
     totals_stale: Boolean(c.totals_stale),
@@ -131,6 +158,7 @@ function cartJson(c, token = null) {
     requirements: requirements(c),
     items: c.items.map(lineJson),
     payments: c.payments,
+    fulfillments: fulfillments(c),
   };
 }
 
@@ -179,7 +207,7 @@ function complete(c, expected) {
     email: c.email,
     currency: "USD",
     item_total: body.item_total,
-    delivery_total: "0.00",
+    delivery_total: body.delivery_total,
     discount_total: "0.00",
     additional_tax_total: "0.00",
     total: body.total,
@@ -198,7 +226,11 @@ function complete(c, expected) {
 
 const routes = [
   ["GET", /^store$/, () => ({ id: delivery.id, name: "Fake Goods", default_currency: "USD", default_locale: "en", default_country_code: "US", server_side_key: true })],
-  ["GET", /^delivery_methods$/, () => list([delivery])],
+  ["GET", /^delivery_methods$/, ({ query }) => {
+    const kind = query.get("filter[fulfillment_type][eq]");
+    if (kind && !["shipping", "pickup", "digital"].includes(kind)) fail(422, "validation_error");
+    return list([delivery, express].filter((m) => !kind || m.fulfillment_type === kind));
+  }],
   ["GET", /^categories$/, () => list(categories)],
   ["GET", /^categories\/([^/]+)$/, ({ params: [key] }) => categories.find((c) => c.id === key || c.permalink === key) ?? fail(404, "not_found")],
   ["GET", /^products$/, ({ query }) => {
@@ -217,7 +249,8 @@ const routes = [
     return { ...productJson(p), variants: p.variants.map(variantJson), option_types: p.options, media };
   }],
   ["POST", /^carts$/, () => {
-    const c = { id: randomUUID(), token: randomUUID(), email: null, delivery_method_id: null, shipping_address: null, completed_at: null, order_id: null, items: [], payments: [] };
+    const c = { id: randomUUID(), token: randomUUID(), email: null, delivery_method_id: null, shipping_address: null, completed_at: null, order_id: null, items: [], payments: [],
+      fulfillmentId: randomUUID(), rateIds: Object.fromEntries(offers.map((o) => [o.method.id, randomUUID()])) };
     carts.set(c.id, c);
     return [201, cartJson(c, c.token)];
   }],
@@ -229,11 +262,21 @@ const routes = [
     if (body.shipping_address) {
       if (!body.shipping_address.city || body.shipping_address.country_code?.length !== 2) fail(422, "validation_error");
       c.shipping_address = { address2: null, state_code: null, ...body.shipping_address, id: randomUUID() };
+      if (c.items.length && !chosen(c)) c.delivery_method_id = null;
     }
     if (body.delivery_method_id) {
-      if (body.delivery_method_id !== delivery.id) fail(422, "delivery_method_required");
-      c.delivery_method_id = delivery.id;
+      if (!offers.some((o) => o.method.id === body.delivery_method_id)) fail(422, "delivery_method_required");
+      if (c.items.length && c.shipping_address && !offered(c).some((o) => o.method.id === body.delivery_method_id)) fail(422, "delivery_unavailable");
+      c.delivery_method_id = body.delivery_method_id;
     }
+    return cartJson(c);
+  }],
+  ["PATCH", /^carts\/([^/]+)\/fulfillments\/([^/]+)$/, ({ params: [id, fulfillment], token, body }) => {
+    const c = editable(cartFor(id, token));
+    const found = fulfillments(c).find((f) => f.id === fulfillment) ?? fail(404, "not_found");
+    const rate = found.delivery_rates.find((r) => r.id === body.selected_delivery_rate_id) ??
+      fail(422, "rate_not_on_fulfillment", {}, { selected_delivery_rate_id: ["is not on this fulfillment"] });
+    c.delivery_method_id = rate.delivery_method_id;
     return cartJson(c);
   }],
   ["POST", /^carts\/([^/]+)\/items$/, ({ params: [id], token, body }) => {
@@ -290,6 +333,7 @@ function control(body) {
   if (body.outcome) outcomes.set(body.cart, body.outcome);
   if (body.stock) findVariant(products.find((p) => p.name === body.stock.name).variants[0].id).v.stock = body.stock.value;
   if (body.stale) cart.totals_stale = true;
+  if (body.requote) for (const key of Object.keys(cart.rateIds)) cart.rateIds[key] = randomUUID();
   return { ok: true };
 }
 
@@ -310,6 +354,13 @@ createServer(async (req, res) => {
   const body = raw ? JSON.parse(raw) : {};
   if (url.pathname === "/_control") return send(200, control(body));
   if (req.headers["x-ecom-api-key"] !== apiKey) return send(401, { error: { code: "invalid_api_key", message: "", details: {}, fields: {} } });
+
+  const buyer = req.headers["x-ecom-buyer-ip"];
+  if (buyer !== undefined && !isIP(buyer.trim())) return send(400, { error: { code: "invalid_buyer_ip", message: "", details: {}, fields: {} } });
+  // The storefront runs with buyer address forwarding on.
+  if (buyer === undefined) {
+    return send(400, { error: { code: "missing_buyer_ip", message: "", details: {}, fields: {} } });
+  }
 
   const path = decodeURIComponent(url.pathname.replace(/^\/api\/v1\/store\//, ""));
   const token = req.headers["x-ecom-cart-token"];
