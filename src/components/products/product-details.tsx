@@ -11,7 +11,7 @@ import { formatMoney } from "@/lib/utils/money";
 import { initialVariant, purchasable, variantWith } from "@/lib/utils/variants";
 import { ProductImage } from "./product-image";
 
-export function ProductDetails({ product, variantId }: { product: ProductDetail; variantId?: string }) {
+export function ProductDetails({ product, variantId, inclusive }: { product: ProductDetail; variantId?: string; inclusive?: boolean }) {
   const { locale, t } = useStore();
   const { addItem, pending, error } = useCart();
   const [variant, setVariant] = useState(() => initialVariant(product, variantId));
@@ -36,7 +36,12 @@ export function ProductDetails({ product, variantId }: { product: ProductDetail;
       <div className="flex min-w-0 flex-col gap-6">
         <div className="flex flex-col gap-2">
           <h1>{product.name}</h1>
-          {variant?.price && <p className="tabular-nums font-semibold">{formatMoney(variant.price.amount, variant.price.currency, locale)}</p>}
+          {variant?.price && (
+            <p className="flex flex-wrap items-baseline gap-2">
+              <span className="tabular-nums font-semibold">{formatMoney(variant.price.amount, variant.price.currency, locale)}</span>
+              {inclusive && <span className="text-label text-muted">{t.product.inclTax}</span>}
+            </p>
+          )}
           {!variant?.price ? (
             <Badge>{t.product.unavailable}</Badge>
           ) : available ? (

@@ -1,4 +1,4 @@
-import { control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, test } from "./support";
+import { cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, storeApi, test } from "./support";
 
 test.skip(live, "needs the contract fake's controls");
 
@@ -97,4 +97,117 @@ test("asks for a new delivery rate when the offered rates changed", async ({ pag
   await expect(express).not.toBeChecked();
   await express.check();
   await expect(page.getByRole("button", { name: "Place order" })).toBeEnabled();
+});
+
+test("shows fees, included tax, and inclusive prices", async ({ page }) => {
+  await control({ settings: { fee: "1.25", tax_inclusive: true } });
+  try {
+    await page.goto(`${shop}/products`);
+    await expect(page.getByTestId("product-card").first().getByText("Incl. tax")).toBeVisible();
+    await page.goto(`${shop}/products/linen-shirt`);
+    await expect(page.getByRole("main").getByText("Incl. tax")).toBeVisible();
+    const { drawer } = await addFirstProduct(page);
+    await drawer.getByRole("link", { name: "Check out" }).click();
+    await page.getByLabel("State (optional)").fill("TX");
+    await fillCheckout(page);
+    const summary = page.getByRole("complementary", { name: "Order summary" });
+    await expect(summary.getByText("Includes $2.27 tax")).toBeVisible();
+    await expect(summary.getByText("Handling")).toBeVisible();
+    await expect(summary.getByText("Sales 10%")).toHaveCount(0);
+    expect(await expectTotalsAddUp(summary)).toBe("$26.25");
+  } finally {
+    await control({ settings: { fee: null, tax_inclusive: false } });
+  }
+});
+
+test("explains a discount lost while placing the order", async ({ page }) => {
+  const { cartId } = await openCheckout(page);
+  await fillCheckout(page);
+  await applyCode(page, "SAVE10");
+  await expect(page.getByText("Code applied.")).toBeVisible();
+  await control({ cart: cartId, outcome: "coupon_code_unavailable" });
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByText("A discount on your cart is no longer available. Review the new total.")).toBeVisible();
+});
+
+test("shows a code the kernel saved before its totals failed", async ({ page }) => {
+  const { drawer } = await addFirstProduct(page);
+  await drawer.getByRole("link", { name: "View cart" }).click();
+  const { id } = await cartToken(page);
+  const summary = page.getByRole("main").getByRole("complementary", { name: "Order summary" });
+  await control({ cart: id, codeFailure: "tax_calculation_refused" });
+  await applyCode(page, "SAVE10");
+  await expect(summary.getByText("We could not calculate tax for this order. Check the address and try again.")).toBeVisible();
+  await expect(summary.getByRole("button", { name: "Remove code: save10" })).toBeVisible();
+  await expect(summary.getByTestId("total")).toHaveText("$22.50");
+
+  await page.getByRole("banner").getByRole("link").first().click();
+  await expect(page).toHaveURL(shop);
+  await page.goBack();
+  await expect(summary.getByTestId("total")).toHaveText("$22.50");
+
+  await summary.getByRole("link", { name: "Check out" }).click();
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+  await control({ cart: id, codeFailure: "concurrent_update" });
+  await page.getByRole("button", { name: "Remove code: save10" }).click();
+  await page.getByRole("dialog", { name: "Remove code" }).getByRole("button", { name: "Remove code" }).click();
+  await expect(page.getByText("No code applied.")).toBeVisible();
+  await expect(page.getByTestId("total")).toHaveText("$25.00");
+});
+
+test("keeps the form and its input through a kernel outage", async ({ page }) => {
+  const unreachable = "The store is not responding. Try again in a moment.";
+  const broken = page.getByText("Could not load this page.");
+  const { drawer } = await addFirstProduct(page);
+  await drawer.getByRole("link", { name: "View cart" }).click();
+  const { id, token } = await cartToken(page);
+  const code = page.getByLabel("Coupon or gift card code");
+  await expect(code).toBeVisible();
+
+  await control({ cart: id, down: true });
+  await applyCode(page, "SAVE10");
+  await expect(page.getByText("Could not update your totals. Refresh the page to try again.")).toBeVisible();
+  await expect(broken).toHaveCount(0);
+  await expect(code).toHaveValue("SAVE10");
+  await control({ cart: id, down: false });
+
+  await page.reload();
+  await page.getByRole("link", { name: "Check out" }).click();
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+  await control({ cart: id, down: true });
+  const email = page.getByLabel("Email", { exact: true });
+  const first = page.getByLabel("First name", { exact: true });
+  await first.fill("Grace");
+  await email.fill("early@example.com");
+  await email.blur();
+  await expect(page.getByText(unreachable)).toBeVisible();
+  await expect(broken).toHaveCount(0);
+  await expect(email).toHaveValue("early@example.com");
+  await expect(first).toHaveValue("Grace");
+  await control({ cart: id, down: false });
+
+  await fillCheckout(page);
+  await expect.poll(async () => (await storeApi(`/carts/${id}`, { token })).delivery_method_id).toBeTruthy();
+  expect((await storeApi(`/carts/${id}`, { token })).email).toBe("shopper@example.com");
+  const place = page.getByRole("button", { name: "Place order" });
+  await expect(place).toBeEnabled();
+  await control({ cart: id, down: true });
+  const placed = page.waitForResponse((r) => Boolean(r.request().postData()?.includes("submissionKey")));
+  await place.click();
+  await placed;
+  await expect(page.getByText("Could not update your totals. Refresh the page to try again.")).toBeVisible();
+  await expect(page.getByText(unreachable)).toBeVisible();
+  await expect(broken).toHaveCount(0);
+  await expect(email).toHaveValue("shopper@example.com");
+  await expect(first).toHaveValue("Ada");
+  await control({ cart: id, down: false });
+
+  await page.reload();
+  await expect(place).toBeEnabled();
+  await control({ cart: id, down: true });
+  await applyCode(page, "SAVE10");
+  await expect(page.getByText("Could not update your totals. Refresh the page to try again.")).toBeVisible();
+  await expect(broken).toHaveCount(0);
+  await expect(code).toHaveValue("SAVE10");
+  await expect(first).toHaveValue("Ada");
 });

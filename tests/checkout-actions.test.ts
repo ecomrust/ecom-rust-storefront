@@ -13,7 +13,9 @@ vi.mock("@/lib/api/cookies", () => ({
   recordPlaced: async (entry: unknown) => void state.placed.push(entry),
 }));
 
-const { placeOrder, saveDelivery } = await import("@/lib/actions/checkout");
+const { applyDiscountCode, cancelOrder, placeOrder, reloadCheckout, removeDiscountCode, saveCheckout, saveDelivery } = await import("@/lib/actions/checkout");
+const { cartMayDiffer } = await import("@/lib/checkout/codes");
+const { revalidatePath } = await import("next/cache");
 
 const shipping_address = { first_name: "A", last_name: "B", address1: "1", city: "C", postal_code: "1", country_code: "US" };
 const input = {
@@ -32,11 +34,15 @@ function fakeApi(cart: Record<string, unknown> = {}) {
   const api = {
     getCart: vi.fn(async () => ({
       id: cartId, email: "a@b.co", shipping_address: { id: "x", ...shipping_address }, fulfillments: [shipment(deliveryId)],
-      total: "10.00", completed_at: null, order_id: null, payments: [],
+      total: "10.00", amount_due: "10.00", completed_at: null, order_id: null, payments: [],
       requirements: [{ code: "payment_required", step: "payment" }], ...cart,
     })),
     listPaymentMethods: vi.fn(async () => ({ data: [{ id: methodId, storefront_adapter: "offline", session_required: false, source_required: false }] })),
     selectDeliveryRate: vi.fn(async () => ({ id: cartId, token: "t", fulfillments: [shipment(deliveryId)] })),
+    applyDiscountCode: vi.fn(async () => ({ id: cartId, token: "t" })),
+    removeDiscountCode: vi.fn(async () => ({ id: cartId, token: "t" })),
+    updateCart: vi.fn(async () => ({ id: cartId, token: "t" })),
+    cancelOrder: vi.fn(async () => ({ id: orderId })),
     createPayment: vi.fn(async () => ({})),
     completeCart: vi.fn(async (_auth: { idempotencyKey?: string }, _total: string) => ({ kind: "order", order: { id: orderId } })),
   };
@@ -46,6 +52,7 @@ function fakeApi(cart: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   state.placed = [];
+  vi.mocked(revalidatePath).mockClear();
 });
 
 describe("placeOrder", () => {
@@ -55,6 +62,13 @@ describe("placeOrder", () => {
     expect(api.createPayment).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: `${submissionKey}:payment` }), methodId);
     expect(api.completeCart.mock.calls[0][0].idempotencyKey).toBe(`${submissionKey}:complete:0`);
     expect(state.placed).toEqual([{ cart_id: cartId, id: orderId, token: "t" }]);
+  });
+
+  it("completes a cart with nothing due without a payment", async () => {
+    const api = fakeApi({ total: "0.00", amount_due: "0.00", requirements: [] });
+    expect(await placeOrder({ ...input, paymentMethodId: undefined, expectedTotal: "0.00" })).toEqual({ ok: true, data: { orderId } });
+    expect(api.createPayment).not.toHaveBeenCalled();
+    expect(api.completeCart).toHaveBeenCalledOnce();
   });
 
   it("replays an order already placed", async () => {
@@ -107,5 +121,64 @@ describe("saveDelivery", () => {
     expect(api.selectDeliveryRate).toHaveBeenCalledWith({ id: cartId, token: "t" }, shipmentId, deliveryId);
     expect(await saveDelivery(id(6), choice)).toMatchObject({ ok: false, error: { code: "cart_mismatch" } });
     expect(await saveDelivery(cartId, [])).toMatchObject({ ok: false, error: { code: "validation_error" } });
+  });
+});
+
+describe("discount codes", () => {
+  it("applies and removes codes on the shopper's own cart", async () => {
+    const api = fakeApi();
+    expect(await applyDiscountCode(cartId, " SAVE10 ")).toEqual({ ok: true, data: { id: cartId } });
+    expect(api.applyDiscountCode).toHaveBeenCalledWith({ id: cartId, token: "t" }, "SAVE10");
+    expect(await removeDiscountCode(cartId, "save10")).toEqual({ ok: true, data: { id: cartId } });
+    expect(await applyDiscountCode(id(6), "save10")).toMatchObject({ ok: false, error: { code: "cart_mismatch" } });
+    expect(await applyDiscountCode(cartId, "  ")).toMatchObject({ ok: false, error: { code: "coupon_code_not_found" } });
+    expect(await removeDiscountCode(cartId, "..")).toMatchObject({ ok: true });
+    expect(api.removeDiscountCode).toHaveBeenLastCalledWith({ id: cartId, token: "t" }, "..");
+  });
+
+  it("reloads the cart after any failure that may follow a saved change", () => {
+    for (const code of ["concurrent_update", "provider_unavailable", "tax_calculation_refused", "network_error", "coupon_code_already_applied"]) {
+      expect(cartMayDiffer(code), code).toBe(true);
+    }
+    for (const code of ["coupon_code_not_found", "coupon_code_expired", "coupon_code_better_exists", "cart_mismatch"]) {
+      expect(cartMayDiffer(code), code).toBe(false);
+    }
+  });
+});
+
+describe("cached pages", () => {
+  const refreshed = () => expect(revalidatePath).toHaveBeenCalledWith("/[country]/[locale]", "layout");
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["applyDiscountCode", () => applyDiscountCode(cartId, "save10")],
+    ["removeDiscountCode", () => removeDiscountCode(cartId, "save10")],
+    ["saveCheckout", () => saveCheckout(cartId, { email: "a@b.co" })],
+    ["saveDelivery", () => saveDelivery(cartId, [{ id: shipmentId, selected_delivery_rate_id: deliveryId }])],
+    ["reloadCheckout", () => reloadCheckout(cartId)],
+    ["cancelOrder", () => {
+      state.placed = [{ cart_id: cartId, id: orderId, token: "t" }];
+      return cancelOrder(orderId);
+    }],
+  ])("are refreshed by %s", async (_name, act) => {
+    fakeApi();
+    expect(await act()).toMatchObject({ ok: true });
+    refreshed();
+  });
+
+  it("are left alone when the kernel call fails", async () => {
+    const api = fakeApi();
+    const down = new StoreApiError(503, "network_error", "");
+    api.applyDiscountCode.mockRejectedValueOnce(down);
+    api.updateCart.mockRejectedValueOnce(down);
+    api.selectDeliveryRate.mockRejectedValueOnce(down);
+    api.getCart.mockRejectedValueOnce(down).mockRejectedValueOnce(down);
+    for (const result of [
+      await applyDiscountCode(cartId, "save10"),
+      await saveCheckout(cartId, { email: "a@b.co" }),
+      await saveDelivery(cartId, [{ id: shipmentId, selected_delivery_rate_id: deliveryId }]),
+      await reloadCheckout(cartId),
+      await placeOrder(input),
+    ]) expect(result).toMatchObject({ ok: false, error: { code: "network_error" } });
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 });

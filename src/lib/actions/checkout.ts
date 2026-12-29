@@ -40,13 +40,23 @@ async function ownCart(cartId: string): Promise<CartCookie | undefined> {
   return cart && cart.id === cartId ? cart : undefined;
 }
 
+/** Drops the pages the browser cached, so going Back shows the cart as it is now. */
+const revalidate = () => revalidatePath("/[country]/[locale]", "layout");
+
+// Only a successful call refreshes: rendering the page again during an outage would replace the form.
+async function cartAction(work: () => Promise<Cart>) {
+  const cart = await work();
+  revalidate();
+  return { ok: true as const, data: toClientCart(cart) };
+}
+
 export async function saveCheckout(cartId: string, patch: CheckoutPatch): Promise<ActionResult<Cart>> {
   return run(async () => {
     const input = patchSchema.safeParse(patch);
     if (!id.safeParse(cartId).success || !input.success) return fail("validation_error");
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    return { ok: true, data: toClientCart(await storeClient().updateCart(cart, input.data)) };
+    return cartAction(() => storeClient().updateCart(cart, input.data));
   });
 }
 
@@ -59,17 +69,42 @@ export async function saveDelivery(cartId: string, fulfillments: z.input<typeof 
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
     const api = storeClient();
-    let saved: Cart | undefined;
-    for (const choice of input.data) saved = await api.selectDeliveryRate(cart, choice.id, choice.selected_delivery_rate_id);
-    return { ok: true, data: toClientCart(saved!) };
+    return cartAction(async () => {
+      let saved: Cart | undefined;
+      for (const choice of input.data) saved = await api.selectDeliveryRate(cart, choice.id, choice.selected_delivery_rate_id);
+      return saved!;
+    });
   });
+}
+
+// Lowercasing can lengthen a 64-character code.
+const discountCode = z.string().trim().min(1).max(256).refine((code) => !code.includes("\0"));
+
+async function changeCode(cartId: string, code: string, apply: boolean): Promise<ActionResult<Cart>> {
+  return run(async () => {
+    const input = discountCode.safeParse(code);
+    if (!id.safeParse(cartId).success) return fail("validation_error");
+    if (!input.success) return fail(apply ? "coupon_code_not_found" : "validation_error");
+    const cart = await ownCart(cartId);
+    if (!cart) return fail("cart_mismatch");
+    const api = storeClient();
+    return cartAction(() => (apply ? api.applyDiscountCode(cart, input.data) : api.removeDiscountCode(cart, input.data)));
+  });
+}
+
+export async function applyDiscountCode(cartId: string, code: string): Promise<ActionResult<Cart>> {
+  return changeCode(cartId, code, true);
+}
+
+export async function removeDiscountCode(cartId: string, code: string): Promise<ActionResult<Cart>> {
+  return changeCode(cartId, code, false);
 }
 
 export async function reloadCheckout(cartId: string): Promise<ActionResult<Cart>> {
   return run(async () => {
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    return { ok: true, data: toClientCart(await storeClient().getCart(cart)) };
+    return cartAction(() => storeClient().getCart(cart));
   });
 }
 
@@ -104,7 +139,7 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
 
     const record = async (orderId: string): Promise<ActionResult<{ orderId: string }>> => {
       await recordPlaced({ cart_id: cartId, id: orderId, token: cookie.token });
-      revalidatePath("/[country]/[locale]", "layout");
+      revalidate();
       return { ok: true, data: { orderId } };
     };
 
@@ -121,7 +156,7 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
       if (toMinor(cart.total) !== toMinor(expectedTotal)) return fail("cart_changed");
       const open = openRequirements(cart);
       if (open.length) return fail("checkout_incomplete", "checkout_incomplete", { details: { requirements: open } });
-      if (toMinor(cart.total) > 0n) {
+      if (toMinor(cart.amount_due) > 0n) {
         if (!paymentMethodId) return fail("checkout_incomplete", "checkout_incomplete", {
           details: { requirements: [{ code: "payment_required", step: "payment" }] },
         });
@@ -159,6 +194,7 @@ export async function cancelOrder(orderId: string): Promise<ActionResult<Order>>
     const token = await purchaseToken(orderId);
     if (!token) return fail("not_found");
     const order = await storeClient().cancelOrder(orderId, token);
+    revalidate();
     return { ok: true, data: order };
   });
 }

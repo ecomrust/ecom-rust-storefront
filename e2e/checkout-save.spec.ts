@@ -1,5 +1,5 @@
 import type { Page, Route } from "@playwright/test";
-import { addFirstProduct, cartToken, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, openCheckout, shop, storeApi, test } from "./support";
+import { applyCode, addFirstProduct, cartToken, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, openCheckout, shop, storeApi, test } from "./support";
 
 type Kind = "email" | "shipping_address" | "selected_delivery_rate_id" | "submissionKey";
 
@@ -202,4 +202,60 @@ test("saves a lone delivery rate and explains an address without delivery", asyn
   await expect.poll(async () => (await kernelCart(page)).fulfillments[0]?.selected_delivery_rate_id).toBeTruthy();
   await place.click();
   await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
+});
+
+test("leaves delivery idle when another tab changed the rate", async ({ page }) => {
+  test.skip(!deliveryFixture, "needs the seeded delivery offer");
+  await openCheckout(page);
+  await fillCheckout(page);
+  await expect.poll(async () => (await kernelCart(page)).delivery_method_id).toBeTruthy();
+  const { id, token } = await cartToken(page);
+  const [parcel] = (await kernelCart(page)).fulfillments;
+  const other = parcel.delivery_rates.find((rate: { selected: boolean }) => !rate.selected);
+  await storeApi(`/carts/${id}/fulfillments/${parcel.id}`, { method: "PATCH", token, body: { selected_delivery_rate_id: other.id } });
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByText("Some checkout details are not saved yet.")).toBeVisible();
+  await expect(deliverySection(page)).not.toHaveAttribute("aria-busy");
+});
+
+test("holds Place order while a code applies and reports stale totals", async ({ page }) => {
+  await openCheckout(page);
+  await fillCheckout(page);
+  await expect.poll(async () => (await kernelCart(page)).delivery_method_id).toBeTruthy();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`**${shop}/checkout/**`, async (route) => {
+    if (!route.request().headers()["next-action"]) return route.continue();
+    await held;
+    await route.abort();
+  });
+  await applyCode(page, "anything");
+  await expect(page.getByRole("button", { name: "Applying code" })).toBeDisabled();
+  await expect(page.getByText("Updating totals")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Place order" })).toBeDisabled();
+  release();
+  await expect(page.getByText("Could not apply this code. Check the code and try again.")).toBeVisible();
+  await expect(page.getByText("Could not update your totals. Refresh the page to try again.")).toBeVisible();
+  await expectNoOverflow(page);
+});
+
+test("leaves focus in another field when a code apply finishes", async ({ page }) => {
+  await openCheckout(page);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`**${shop}/checkout/**`, async (route) => {
+    if (route.request().postData()?.includes("unknown-code")) await held;
+    await route.continue();
+  });
+  await applyCode(page, "unknown-code");
+  await expect(page.getByRole("button", { name: "Applying code" })).toBeDisabled();
+  const first = page.getByLabel("First name", { exact: true });
+  await first.click();
+  await page.keyboard.type("Gr");
+  release();
+  await expect(page.getByText("We could not find that code. Check the spelling and try again.")).toBeVisible();
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(first).toBeFocused();
+  await page.keyboard.type("ace");
+  await expect(first).toHaveValue("Grace");
 });

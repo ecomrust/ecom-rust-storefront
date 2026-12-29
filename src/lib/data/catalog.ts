@@ -47,6 +47,8 @@ export const getStore = cache(async () => (await api()).getStore());
 
 export const storeName = async () => (await optional(getStore, undefined))?.name;
 
+export const taxInclusive = async () => Boolean((await optional(getStore, undefined))?.tax_inclusive);
+
 export const listCategories = cache(() => optional(async () => (await (await api()).listCategories()).data, []));
 
 export const getProduct = cache(async (slug: string) => orNotFound((await api()).getProduct(slug)));

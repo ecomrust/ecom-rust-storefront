@@ -110,7 +110,47 @@ const itemsOf = (c) => c.items.reduce((sum, l) => sum + cents(l.price) * BigInt(
 const offered = (c) => (c.items.length && c.shipping_address ? offers.filter((o) => o.countries.includes(c.shipping_address.country_code)) : []);
 const chosen = (c) => offered(c).find((o) => o.method.id === c.delivery_method_id);
 const deliveryOf = (c) => cents(chosen(c)?.cost ?? "0.00");
-const totalOf = (c) => decimal(itemsOf(c) + deliveryOf(c));
+const settings = { tax_inclusive: false, fee: null };
+const coupons = {
+  save10: { id: randomUUID(), name: "Save ten", percent: 10n },
+  free: { id: randomUUID(), name: "Free order", percent: 100n },
+  big: { id: randomUUID(), name: "Big order", percent: 50n, min: 10000n },
+  old: { id: randomUUID(), name: "Old offer", percent: 10n, expired: true },
+  "..": { id: randomUUID(), name: "Dots", percent: 20n },
+};
+const off = (c, code) => {
+  const coupon = coupons[code];
+  const items = itemsOf(c);
+  return items < (coupon.min ?? 0n) ? 0n : (items * coupon.percent) / 100n;
+};
+
+function totalsOf(c) {
+  const items = itemsOf(c);
+  const delivery = deliveryOf(c);
+  const applied = c.codes.filter((code) => off(c, code) > 0n);
+  const discount = applied.reduce((n, code) => n + off(c, code), 0n);
+  const fee = settings.fee && c.items.length ? cents(settings.fee) : 0n;
+  const base = items - discount + delivery;
+  const included = settings.tax_inclusive;
+  const taxed = c.shipping_address?.country_code === "US" && c.shipping_address.state_code?.toUpperCase() === "TX";
+  const tax = !taxed ? 0n : included ? (base + 5n) / 11n : (base + 5n) / 10n;
+  const total = base + fee + (included ? 0n : tax);
+  const paid = c.payments.filter((p) => p.status === "pending" || p.status === "completed").reduce((n, p) => n + cents(p.amount), 0n);
+  return {
+    item_total: decimal(items),
+    delivery_total: decimal(delivery),
+    discount_total: decimal(discount),
+    fee_total: decimal(fee),
+    included_tax_total: decimal(included ? tax : 0n),
+    additional_tax_total: decimal(included ? 0n : tax),
+    total: decimal(total),
+    amount_due: decimal(total > paid ? total - paid : 0n),
+    discounts: applied.map((code) => ({ id: coupons[code].id, label: `Promotion (${coupons[code].name})`, amount: decimal(off(c, code)) })),
+    fees: fee ? [{ id: c.fulfillmentId, label: "Handling", amount: decimal(fee) }] : [],
+    tax_lines: tax ? [{ id: c.id, name: "Sales 10%", rate: "0.1", amount: decimal(tax), included }] : [],
+  };
+}
+const totalOf = (c) => totalsOf(c).total;
 const inDays = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
 
 function fulfillments(c) {
@@ -143,9 +183,7 @@ function cartJson(c, token = null) {
     token,
     email: c.email,
     currency: "USD",
-    item_total: decimal(itemsOf(c)),
-    delivery_total: decimal(deliveryOf(c)),
-    total: totalOf(c),
+    ...totalsOf(c),
     total_quantity: c.items.reduce((n, l) => n + l.quantity, 0),
     totals_stale: Boolean(c.totals_stale),
     delivery_method_id: c.delivery_method_id,
@@ -159,12 +197,14 @@ function cartJson(c, token = null) {
     items: c.items.map(lineJson),
     payments: c.payments,
     fulfillments: fulfillments(c),
+    discount_codes: c.codes.map((code) => ({ code, status: off(c, code) > 0n ? "applied" : "pending" })),
   };
 }
 
 function cartFor(id, token) {
   const cart = carts.get(id);
   if (!cart || cart.token !== token) fail(404, "not_found");
+  if (cart.down) fail(503, "network_error");
   return cart;
 }
 const editable = (c) => (c.completed_at ? fail(409, "cart_completed") : c);
@@ -176,6 +216,13 @@ function setQuantity(c, variantId, quantity) {
   const line = c.items.find((l) => l.variant_id === variantId);
   if (line) line.quantity = quantity;
   else c.items.push({ id: randomUUID(), variant_id: variantId, quantity, price: found.v.price.amount });
+}
+
+// The kernel stores a code change before it recalculates totals.
+function afterCode(c) {
+  const failure = c.codeFailure;
+  c.codeFailure = undefined;
+  return failure ? fail(422, failure) : cartJson(c);
 }
 
 const orderJson = ({ token: _token, ...order }) => order;
@@ -201,16 +248,13 @@ function complete(c, expected) {
     id: randomUUID(),
     number: `R${1000 + orders.size}`,
     status: "placed",
-    payment_status: "authorized",
+    payment_status: c.payments.length ? "authorized" : "none",
     fulfillment_status: "unfulfilled",
     cart_id: c.id,
     email: c.email,
     currency: "USD",
-    item_total: body.item_total,
-    delivery_total: body.delivery_total,
-    discount_total: "0.00",
-    additional_tax_total: "0.00",
-    total: body.total,
+    ...totalsOf(c),
+    amount_due: "0.00",
     total_quantity: body.total_quantity,
     completed_at: now(),
     canceled_at: null,
@@ -225,7 +269,7 @@ function complete(c, expected) {
 }
 
 const routes = [
-  ["GET", /^store$/, () => ({ id: delivery.id, name: "Fake Goods", default_currency: "USD", default_locale: "en", default_country_code: "US", server_side_key: true })],
+  ["GET", /^store$/, () => ({ id: delivery.id, name: "Fake Goods", default_currency: "USD", default_locale: "en", default_country_code: "US", tax_inclusive: settings.tax_inclusive, server_side_key: true })],
   ["GET", /^delivery_methods$/, ({ query }) => {
     const kind = query.get("filter[fulfillment_type][eq]");
     if (kind && !["shipping", "pickup", "digital"].includes(kind)) fail(422, "validation_error");
@@ -249,7 +293,7 @@ const routes = [
     return { ...productJson(p), variants: p.variants.map(variantJson), option_types: p.options, media };
   }],
   ["POST", /^carts$/, () => {
-    const c = { id: randomUUID(), token: randomUUID(), email: null, delivery_method_id: null, shipping_address: null, completed_at: null, order_id: null, items: [], payments: [],
+    const c = { id: randomUUID(), token: randomUUID(), email: null, delivery_method_id: null, shipping_address: null, completed_at: null, order_id: null, items: [], payments: [], codes: [],
       fulfillmentId: randomUUID(), rateIds: Object.fromEntries(offers.map((o) => [o.method.id, randomUUID()])) };
     carts.set(c.id, c);
     return [201, cartJson(c, c.token)];
@@ -278,6 +322,21 @@ const routes = [
       fail(422, "rate_not_on_fulfillment", {}, { selected_delivery_rate_id: ["is not on this fulfillment"] });
     c.delivery_method_id = rate.delivery_method_id;
     return cartJson(c);
+  }],
+  ["POST", /^carts\/([^/]+)\/discount_codes$/, ({ params: [id], token, body }) => {
+    const c = editable(cartFor(id, token));
+    const code = String(body.code ?? "").trim().toLowerCase();
+    const coupon = Object.hasOwn(coupons, code) ? coupons[code] : fail(422, "coupon_code_not_found");
+    if (c.codes.includes(code)) fail(422, "coupon_code_already_applied");
+    if (coupon.expired) fail(422, "coupon_code_expired");
+    if (c.codes.some((other) => off(c, other) > 0n) && off(c, code) > 0n) fail(422, "coupon_code_better_exists");
+    c.codes.push(code);
+    return afterCode(c);
+  }],
+  ["DELETE", /^carts\/([^/]+)\/discount_codes\/(.+)$/, ({ params: [id, code], token }) => {
+    const c = editable(cartFor(id, token));
+    c.codes = c.codes.filter((other) => other !== code.trim().toLowerCase());
+    return afterCode(c);
   }],
   ["POST", /^carts\/([^/]+)\/items$/, ({ params: [id], token, body }) => {
     const c = editable(cartFor(id, token));
@@ -333,6 +392,9 @@ function control(body) {
   if (body.outcome) outcomes.set(body.cart, body.outcome);
   if (body.stock) findVariant(products.find((p) => p.name === body.stock.name).variants[0].id).v.stock = body.stock.value;
   if (body.stale) cart.totals_stale = true;
+  if (body.codeFailure) cart.codeFailure = body.codeFailure;
+  if (body.down !== undefined) cart.down = body.down;
+  if (body.settings) Object.assign(settings, body.settings);
   if (body.requote) for (const key of Object.keys(cart.rateIds)) cart.rateIds[key] = randomUUID();
   return { ok: true };
 }

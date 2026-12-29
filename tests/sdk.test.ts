@@ -63,6 +63,22 @@ describe("StoreClient", () => {
     expect(cart.fulfillments[0].selected_delivery_rate_id).toBe("r");
   });
 
+  it("applies and removes a cart discount code", async () => {
+    const { client, calls } = recorder();
+    await client.applyDiscountCode({ id: "c", token: "t" }, "SAVE10");
+    await client.removeDiscountCode({ id: "c", token: "t" }, "a/b");
+    expect(calls[0].init.method).toBe("POST");
+    expect(calls[0].url.pathname).toBe("/api/v1/store/carts/c/discount_codes");
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ code: "SAVE10" });
+    expect(calls[1].init.method).toBe("DELETE");
+    expect(calls[1].url.pathname).toBe("/api/v1/store/carts/c/discount_codes/a%2Fb");
+    expect(header(calls[1].init, "x-ecom-cart-token")).toBe("t");
+    await client.removeDiscountCode({ id: "c", token: "t" }, "..");
+    await client.removeDiscountCode({ id: "c", token: "t" }, ".");
+    expect(calls[2].url.pathname).toBe("/api/v1/store/carts/c/discount_codes/%20..");
+    expect(calls[3].url.pathname).toBe("/api/v1/store/carts/c/discount_codes/%20.");
+  });
+
   it("encodes a category permalink as one segment", async () => {
     const { client, calls } = recorder();
     await client.getCategory("shoes/boots");
@@ -92,6 +108,8 @@ describe("StoreClient", () => {
       client.getCart(auth),
       client.updateCart(auth, {}),
       client.selectDeliveryRate(auth, ":fulfillment_id", "r"),
+      client.applyDiscountCode(auth, "x"),
+      client.removeDiscountCode(auth, ":code"),
       client.addItem(auth, "v", 1),
       client.updateItem(auth, ":item_id", 1),
       client.removeItem(auth, ":item_id"),

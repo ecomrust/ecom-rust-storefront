@@ -39,10 +39,10 @@ npm run e2e
 E2E_LIVE=1 ECOM_API_URL=http://localhost:8080 ECOM_PUBLISHABLE_KEY="$ECOM_PUBLISHABLE_KEY" npm run e2e
 ```
 
-That run skips the two delivery-rate tests that need the seeded delivery offer. To run them on a real kernel:
+That run skips the tests that need the seeded delivery offer, coupons, and tax. To run them on a real kernel:
 
 ```bash
 ECOM_BIN=/path/to/ecom node e2e/live-run.mjs
 ```
 
-`e2e/live-run.mjs` starts a temporary SQLite kernel, seeds a product and the delivery offer, runs the suite, and stops the kernel.
+`e2e/live-run.mjs` starts a temporary SQLite kernel, seeds a product, the delivery offer, coupons, and a Texas tax rate, runs the suite, and stops the kernel.

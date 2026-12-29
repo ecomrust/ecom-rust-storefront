@@ -4,10 +4,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Cart, PaymentMethod, Requirement } from "@ecom/sdk/types";
+import { DiscountCodes, type CodeWriter } from "@/components/cart/discount-codes";
 import { OrderLines } from "@/components/order/lines";
 import { OrderTotals } from "@/components/order/totals";
 import { Banner, Button, Field, Skeleton } from "@/components/ui";
 import { networkError } from "@/contexts/cart";
+import { cartMayDiffer } from "@/lib/checkout/codes";
 import { useStore } from "@/contexts/store";
 import { errorCopy, type Messages } from "@/i18n";
 import { placeOrder, reloadCheckout, saveCheckout, saveDelivery } from "@/lib/actions/checkout";
@@ -96,6 +98,8 @@ export function CheckoutForm({
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(0);
   const [placing, setPlacing] = useState(false);
+  const [coding, setCoding] = useState(false);
+  const [stale, setStale] = useState(false);
   const [error, setError] = useState<ActionError | null>(null);
   const [failures, setFailuresState] = useState<Partial<Record<SavedSection, Failure>>>({});
   // Saves read these refs so edits made while one is pending are picked up next.
@@ -109,6 +113,7 @@ export function CheckoutForm({
   const setCart = (next: Cart, chosen = valuesRef.current.delivery) => {
     cartRef.current = next;
     setCartState(next);
+    setStale(false);
     const delivery = deliveryChoice(next, chosen);
     const updated = { ...valuesRef.current, delivery };
     if (sectionValue("delivery", updated) !== sectionValue("delivery", valuesRef.current)) {
@@ -182,12 +187,37 @@ export function CheckoutForm({
     (queue.current = queue.current.then(async () => {
       const fresh = await attempt(reloadCheckout(initial.id));
       if (fresh.ok) setCart(fresh.data);
+      else setStale(true);
     }));
+
+  const changeCode: CodeWriter = (call) => {
+    if (busy.current) return Promise.resolve({ ok: false, error: { ...networkError, code: "completion_in_progress" } });
+    setCoding(true);
+    setError(null);
+    // Codes are judged against the details on the form.
+    void flush(false);
+    setSaving((n) => n + 1);
+    const done = queue.current.then(async () => {
+      const result = await attempt(call());
+      if (result.ok) setCart(result.data);
+      else if (cartMayDiffer(result.error.code)) {
+        const fresh = await attempt(reloadCheckout(initial.id));
+        if (fresh.ok) setCart(fresh.data);
+        else setStale(true);
+      }
+      setSaving((n) => n - 1);
+      setCoding(false);
+      return result;
+    });
+    queue.current = done.then(() => undefined);
+    return done;
+  };
 
   const { email, address, delivery } = values;
   const state = paymentState(cart.payments);
   const unknown = state === "unknown" || error?.code === "provider_outcome_unknown";
-  const owed = !isZero(cart.total);
+  const owed = !isZero(cart.amount_due);
+  const resuming = cart.payments.some((p) => p.status === "pending" || p.status === "completed");
   const fieldErrors = addressErrors(address);
 
   // Save valid input shortly after typing.
@@ -199,7 +229,7 @@ export function CheckoutForm({
 
   const problems = cartProblems(cart);
   const valid = SAVED_SECTIONS.every((s) => sectionValid(s, values));
-  const ready = valid && (!owed || Boolean(payWith)) && !problems.length && !cart.totals_stale && state !== "processing";
+  const ready = valid && (!owed || Boolean(payWith)) && !problems.length && !cart.totals_stale && !coding && !stale && state !== "processing";
   const activeFailures = SAVED_SECTIONS.flatMap((s) => {
     const failure = failures[s];
     return failure && failure.value === sectionValue(s, values) ? [failure.error] : [];
@@ -344,7 +374,7 @@ export function CheckoutForm({
               })}
             </div>
           </Section>
-          <Section title={t.checkout.delivery} busy={(addressPending && !addressFailed) || deliveryPending}>
+          <Section title={t.checkout.delivery} busy={saving > 0 && ((addressPending && !addressFailed) || deliveryPending)}>
             {!addressValid ? (
               <p className="text-muted">{t.checkout.deliveryNeedsAddress}</p>
             ) : addressFailed ? (
@@ -403,23 +433,23 @@ export function CheckoutForm({
               </div>
             )}
           </Section>
-          {owed && (
-            <Section title={t.checkout.payment}>
-              {paymentMethod ? (
-                <Choice
-                  name="payment"
-                  checked={payWith === paymentMethod.id}
-                  error={inputErrors.payment_method_id}
-                  onSelect={() => setPayWith(paymentMethod.id)}
-                  label={t.checkout.payLater}
-                >
-                  <span className="text-label text-muted">{paymentMethod.description || t.checkout.payLaterHelp}</span>
-                </Choice>
-              ) : (
-                <p className="text-destructive">{t.checkout.noPayment}</p>
-              )}
-            </Section>
-          )}
+          <Section title={t.checkout.payment}>
+            {!owed && !resuming ? (
+              <p role="status">{t.checkout.nothingToPay}</p>
+            ) : paymentMethod ? (
+              <Choice
+                name="payment"
+                checked={payWith === paymentMethod.id}
+                error={inputErrors.payment_method_id}
+                onSelect={() => setPayWith(paymentMethod.id)}
+                label={t.checkout.payLater}
+              >
+                <span className="text-label text-muted">{paymentMethod.description || t.checkout.payLaterHelp}</span>
+              </Choice>
+            ) : (
+              <p className="text-destructive">{t.checkout.noPayment}</p>
+            )}
+          </Section>
         </fieldset>
 
         <div className="flex flex-col gap-4">
@@ -467,7 +497,9 @@ export function CheckoutForm({
       <aside aria-label={t.cart.summary} className="flex min-w-0 flex-col gap-4 rounded-lg border border-border bg-surface p-4 max-md:order-first">
         <h2>{t.cart.summary}</h2>
         <OrderLines lines={cart.items} currency={cart.currency} locale={locale} base={base} />
-        {cart.totals_stale ? <p className="text-muted">{t.totals.updating}</p> : <OrderTotals totals={cart} locale={locale} t={t} />}
+        <DiscountCodes cart={cart} write={changeCode} disabled={unknown || placing || state === "processing"} />
+        {cart.totals_stale ? <p className="text-muted">{t.totals.updating}</p> : <OrderTotals totals={cart} locale={locale} t={t} updating={coding} />}
+        {stale && <Banner>{t.totals.error}</Banner>}
       </aside>
     </div>
   );
