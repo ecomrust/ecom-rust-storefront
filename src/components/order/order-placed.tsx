@@ -40,7 +40,7 @@ export function OrderPlaced({ initial }: { initial: Order }) {
     <div className="mx-auto flex max-w-checkout flex-col gap-6">
       <header className="flex flex-col gap-2">
         <h1>{canceled ? t.order.canceled : t.order.placed}</h1>
-        <p className="text-muted">{canceled ? t.order.canceledBody : t.order.body}</p>
+        <p className="text-muted">{canceled ? t.order.canceledBody : order.payments.length ? t.order.body : t.order.freeBody}</p>
       </header>
       {state && <Banner>{state === "unknown" ? t.errors.provider_outcome_unknown : t.errors.processing}</Banner>}
       <Card className="flex flex-col gap-4">

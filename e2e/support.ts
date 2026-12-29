@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Locator, type Page } from "@playwright/test";
 
 export const live = process.env.E2E_LIVE === "1";
 /** Whether the store serves the delivery offer both the contract fake and `live-run.mjs` set up. */
@@ -119,6 +119,26 @@ export async function cartToken(page: Page) {
   const cookie = (await page.context().cookies()).find((c) => c.name.endsWith("ecom_cart"))!;
   expect(cookie.httpOnly).toBe(true);
   return JSON.parse(Buffer.from(cookie.value.split(".")[0], "base64url").toString()) as { id: string; token: string };
+}
+
+/** Checks that the totals rows shown add up to Total and returns Total. */
+export async function expectTotalsAddUp(scope: Locator) {
+  const rows = await scope.locator("dl > div").evaluateAll((all) =>
+    all.map((row) => [row.querySelector("dt")!.textContent!, row.querySelector("dd")!.textContent!] as [string, string]));
+  const cents = (text: string) => {
+    const value = BigInt(text.replace(/[^\d]/g, ""));
+    return text.startsWith("−") ? -value : value;
+  };
+  const end = rows.findIndex(([label]) => label === "Total");
+  expect(end).toBeGreaterThan(0);
+  expect(rows.slice(0, end).reduce((sum, [, amount]) => sum + cents(amount), 0n)).toBe(cents(rows[end][1]));
+  return rows[end][1];
+}
+
+export async function applyCode(page: Page, code: string) {
+  const field = page.getByLabel("Coupon or gift card code");
+  await field.fill(code);
+  await field.press("Enter");
 }
 
 export { expect };

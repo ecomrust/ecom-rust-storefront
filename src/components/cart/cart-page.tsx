@@ -3,15 +3,16 @@
 import { useEffect } from "react";
 import type { Cart } from "@ecom/sdk/types";
 import { OrderTotals } from "@/components/order/totals";
-import { Button, ButtonLink, Card } from "@/components/ui";
+import { Banner, Button, ButtonLink, Card } from "@/components/ui";
 import { useCart } from "@/contexts/cart";
 import { useStore } from "@/contexts/store";
 import { cartProblems } from "@/lib/checkout/requirements";
 import { CartLines, EmptyCart } from "./cart-lines";
+import { DiscountCodes } from "./discount-codes";
 
 export function CartPage({ initial }: { initial: Cart | null }) {
   const { base, locale, t } = useStore();
-  const { cart, pending, replace } = useCart();
+  const { cart, pending, replace, write, stale } = useCart();
   // The shop layout persists across navigation, so seed it with this page's fresh read.
   useEffect(() => replace(initial), [initial, replace]);
   if (!cart?.items.length) return <EmptyCart />;
@@ -25,8 +26,10 @@ export function CartPage({ initial }: { initial: Cart | null }) {
       </div>
       <aside aria-label={t.cart.summary} className="flex min-w-0 flex-col gap-4 rounded-lg border border-border bg-surface p-4">
         <h2>{t.cart.summary}</h2>
+        <DiscountCodes cart={cart} write={write} />
         <OrderTotals totals={cart} locale={locale} t={t} updating={pending !== null || cart.totals_stale} />
-        {cart.totals_stale || pending || cartProblems(cart).length > 0 ? (
+        {stale && <Banner>{t.totals.error}</Banner>}
+        {cart.totals_stale || pending || stale || cartProblems(cart).length > 0 ? (
           <Button variant="primary" disabled>
             {cart.totals_stale ? t.totals.updating : t.cart.checkout}
           </Button>

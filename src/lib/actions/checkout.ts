@@ -65,6 +65,32 @@ export async function saveDelivery(cartId: string, fulfillments: z.input<typeof 
   });
 }
 
+// Lowercasing can lengthen a 64-character code.
+const discountCode = z.string().trim().min(1).max(256).refine((code) => !code.includes("\0"));
+
+async function changeCode(cartId: string, code: string, apply: boolean): Promise<ActionResult<Cart>> {
+  return run(async () => {
+    const input = discountCode.safeParse(code);
+    if (!id.safeParse(cartId).success) return fail("validation_error");
+    if (!input.success) return fail(apply ? "coupon_code_not_found" : "validation_error");
+    const cart = await ownCart(cartId);
+    if (!cart) return fail("cart_mismatch");
+    const api = storeClient();
+    if (apply) return { ok: true, data: toClientCart(await api.applyDiscountCode(cart, input.data)) };
+    // A dot segment would resolve to another route.
+    if (/^\.\.?$/.test(input.data)) return fail("validation_error");
+    return { ok: true, data: toClientCart(await api.removeDiscountCode(cart, input.data)) };
+  });
+}
+
+export async function applyDiscountCode(cartId: string, code: string): Promise<ActionResult<Cart>> {
+  return changeCode(cartId, code, true);
+}
+
+export async function removeDiscountCode(cartId: string, code: string): Promise<ActionResult<Cart>> {
+  return changeCode(cartId, code, false);
+}
+
 export async function reloadCheckout(cartId: string): Promise<ActionResult<Cart>> {
   return run(async () => {
     const cart = await ownCart(cartId);
@@ -121,7 +147,7 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
       if (toMinor(cart.total) !== toMinor(expectedTotal)) return fail("cart_changed");
       const open = openRequirements(cart);
       if (open.length) return fail("checkout_incomplete", "checkout_incomplete", { details: { requirements: open } });
-      if (toMinor(cart.total) > 0n) {
+      if (toMinor(cart.amount_due) > 0n) {
         if (!paymentMethodId) return fail("checkout_incomplete", "checkout_incomplete", {
           details: { requirements: [{ code: "payment_required", step: "payment" }] },
         });

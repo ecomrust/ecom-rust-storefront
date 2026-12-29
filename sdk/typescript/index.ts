@@ -149,6 +149,10 @@ export class StoreClient {
   selectDeliveryRate = (auth: CartAuth, fulfillmentId: string, rateId: string) =>
     this.#cart<T.Cart>("PATCH", auth, `/fulfillments/${seg(fulfillmentId)}`, { selected_delivery_rate_id: rateId });
 
+  applyDiscountCode = (auth: CartAuth, code: string) => this.#cart<T.Cart>("POST", auth, "/discount_codes", { code });
+
+  removeDiscountCode = (auth: CartAuth, code: string) => this.#cart<T.Cart>("DELETE", auth, `/discount_codes/${seg(code)}`);
+
   addItem = (auth: CartAuth, variantId: string, quantity: number) =>
     this.#cart<T.Cart>("POST", auth, "/items", { variant_id: variantId, quantity });
 

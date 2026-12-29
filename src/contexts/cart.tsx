@@ -16,11 +16,17 @@ interface CartValue {
   addItem: (variantId: string, quantity: number) => Promise<void>;
   updateItem: (itemId: string, quantity: number) => Promise<void>;
   removeItem: (itemId: string) => Promise<void>;
+  write: (call: () => Promise<ActionResult<Cart>>) => Promise<ActionResult<Cart>>;
+  stale: boolean;
 }
 
 const CartContext = createContext<CartValue | null>(null);
 
 export const networkError: ActionError = { code: "network_error", message: "", fields: {}, details: {} };
+
+/** Failures after which the kernel's cart may differ from the one shown. */
+export const cartMayDiffer = (code: string) =>
+  ["network_error", "internal_error", "invalid_response", "coupon_code_already_applied", "coupon_code_unavailable", "promotion_limit_reached"].includes(code);
 
 export function CartProvider({ initial, children }: { initial: Cart | null; children: ReactNode }) {
   const router = useRouter();
@@ -29,11 +35,13 @@ export function CartProvider({ initial, children }: { initial: Cart | null; chil
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<CartValue["error"]>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [stale, setStale] = useState(false);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
 
   if (seen !== initial) {
     setSeen(initial);
     setCart(initial);
+    setStale(false);
   }
 
   function mutate(source: string, call: () => Promise<ActionResult<Cart>>) {
@@ -44,6 +52,7 @@ export function CartProvider({ initial, children }: { initial: Cart | null; chil
       setPending(null);
       if (result.ok) {
         setCart(result.data);
+        setStale(false);
         return true;
       }
       if (result.error.code === "cart_mismatch") router.refresh();
@@ -60,6 +69,27 @@ export function CartProvider({ initial, children }: { initial: Cart | null; chil
     error,
     drawerOpen,
     replace: setCart,
+    stale,
+    write: (call) => {
+      setPending("codes");
+      setError(null);
+      const next = queue.current.then(async () => {
+        const result = await call().catch(() => ({ ok: false as const, error: networkError }));
+        if (result.ok) {
+          setCart(result.data);
+          setStale(false);
+        } else if (result.error.code === "cart_mismatch") router.refresh();
+        else if (cartMayDiffer(result.error.code)) {
+          const fresh = await reloadCart().catch(() => undefined);
+          if (fresh?.ok) setCart(fresh.data);
+          setStale(!fresh?.ok);
+        }
+        setPending(null);
+        return result;
+      });
+      queue.current = next;
+      return next;
+    },
     setDrawerOpen: (open) => {
       setError(null);
       setDrawerOpen(open);

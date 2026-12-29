@@ -88,7 +88,7 @@ async function setupToken() {
   throw new Error(`kernel did not start: ${log}`);
 }
 
-/** Seeds the same delivery offer the contract fake serves: two rates in the US, one in Canada, none elsewhere. */
+/** Seeds the same delivery offer, coupons, and tax the contract fake serves. */
 async function seed(setup_token) {
   const session = await api("POST", "/admin/auth/setup", {}, {
     setup_token,
@@ -134,6 +134,18 @@ async function seed(setup_token) {
     estimated_transit_business_days_max: 2,
     storefront_visible: true,
   });
+
+  const percent = (value) => [{ kind: "order_discount", calculator: { kind: "flat_percent_item_total", config: { percent: value } } }];
+  await admin("POST", "/promotions", { name: "Save ten", code: "SAVE10", actions: percent("10") });
+  await admin("POST", "/promotions", { name: "Free order", code: "FREE", actions: percent("100") });
+  await admin("POST", "/promotions", {
+    name: "Big order", code: "BIG", rules: [{ kind: "item_total", config: { amount_min: "100" } }], actions: percent("50"),
+  });
+  await admin("POST", "/promotions", {
+    name: "Old offer", code: "OLD", starts_at: "2020-01-01T00:00:00Z", expires_at: "2020-02-01T00:00:00Z", actions: percent("10"),
+  });
+  // Only Texas addresses are taxed, so the other tests keep their totals.
+  await admin("POST", "/tax_rates", { name: "Sales", rate: "0.1", country_code: "US", state_code: "TX", show_rate_in_label: true });
 
   // Only a server-side key may forward the shopper's address.
   const key = cli("api-keys", "create", "--name", "storefront", "--kind", "publishable", "--server-side").match(/pk_\S+/)?.[0];

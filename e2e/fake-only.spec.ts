@@ -1,4 +1,4 @@
-import { control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, test } from "./support";
+import { addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, shop, test } from "./support";
 
 test.skip(live, "needs the contract fake's controls");
 
@@ -97,4 +97,35 @@ test("asks for a new delivery rate when the offered rates changed", async ({ pag
   await expect(express).not.toBeChecked();
   await express.check();
   await expect(page.getByRole("button", { name: "Place order" })).toBeEnabled();
+});
+
+test("shows fees, included tax, and inclusive prices", async ({ page }) => {
+  await control({ settings: { fee: "1.25", tax_inclusive: true } });
+  try {
+    await page.goto(`${shop}/products`);
+    await expect(page.getByTestId("product-card").first().getByText("Incl. tax")).toBeVisible();
+    await page.goto(`${shop}/products/linen-shirt`);
+    await expect(page.getByRole("main").getByText("Incl. tax")).toBeVisible();
+    const { drawer } = await addFirstProduct(page);
+    await drawer.getByRole("link", { name: "Check out" }).click();
+    await page.getByLabel("State (optional)").fill("TX");
+    await fillCheckout(page);
+    const summary = page.getByRole("complementary", { name: "Order summary" });
+    await expect(summary.getByText("Includes $2.27 tax")).toBeVisible();
+    await expect(summary.getByText("Handling")).toBeVisible();
+    await expect(summary.getByText("Sales 10%")).toHaveCount(0);
+    expect(await expectTotalsAddUp(summary)).toBe("$26.25");
+  } finally {
+    await control({ settings: { fee: null, tax_inclusive: false } });
+  }
+});
+
+test("explains a discount lost while placing the order", async ({ page }) => {
+  const { cartId } = await openCheckout(page);
+  await fillCheckout(page);
+  await applyCode(page, "SAVE10");
+  await expect(page.getByText("Code applied.")).toBeVisible();
+  await control({ cart: cartId, outcome: "coupon_code_unavailable" });
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByText("A discount on your cart is no longer available. Review the new total.")).toBeVisible();
 });

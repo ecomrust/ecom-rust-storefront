@@ -110,16 +110,29 @@ const itemsOf = (c) => c.items.reduce((sum, l) => sum + cents(l.price) * BigInt(
 const offered = (c) => (c.items.length && c.shipping_address ? offers.filter((o) => o.countries.includes(c.shipping_address.country_code)) : []);
 const chosen = (c) => offered(c).find((o) => o.method.id === c.delivery_method_id);
 const deliveryOf = (c) => cents(chosen(c)?.cost ?? "0.00");
-const settings = { tax_inclusive: false, fee: null, tax: false };
+const settings = { tax_inclusive: false, fee: null };
+const coupons = {
+  save10: { id: randomUUID(), name: "Save ten", percent: 10n },
+  free: { id: randomUUID(), name: "Free order", percent: 100n },
+  big: { id: randomUUID(), name: "Big order", percent: 50n, min: 10000n },
+  old: { id: randomUUID(), name: "Old offer", percent: 10n, expired: true },
+};
+const off = (c, code) => {
+  const coupon = coupons[code];
+  const items = itemsOf(c);
+  return items < (coupon.min ?? 0n) ? 0n : (items * coupon.percent) / 100n;
+};
 
 function totalsOf(c) {
   const items = itemsOf(c);
   const delivery = deliveryOf(c);
-  const discount = 0n;
+  const applied = c.codes.filter((code) => off(c, code) > 0n);
+  const discount = applied.reduce((n, code) => n + off(c, code), 0n);
   const fee = settings.fee && c.items.length ? cents(settings.fee) : 0n;
   const base = items - discount + delivery;
   const included = settings.tax_inclusive;
-  const tax = !settings.tax ? 0n : included ? (base + 5n) / 11n : (base + 5n) / 10n;
+  const taxed = c.shipping_address?.country_code === "US" && c.shipping_address.state_code?.toUpperCase() === "TX";
+  const tax = !taxed ? 0n : included ? (base + 5n) / 11n : (base + 5n) / 10n;
   const total = base + fee + (included ? 0n : tax);
   const paid = c.payments.filter((p) => p.status === "pending" || p.status === "completed").reduce((n, p) => n + cents(p.amount), 0n);
   return {
@@ -131,7 +144,7 @@ function totalsOf(c) {
     additional_tax_total: decimal(included ? 0n : tax),
     total: decimal(total),
     amount_due: decimal(total > paid ? total - paid : 0n),
-    discounts: [],
+    discounts: applied.map((code) => ({ id: coupons[code].id, label: `Promotion (${coupons[code].name})`, amount: decimal(off(c, code)) })),
     fees: fee ? [{ id: c.fulfillmentId, label: "Handling", amount: decimal(fee) }] : [],
     tax_lines: tax ? [{ id: c.id, name: "Sales 10%", rate: "0.1", amount: decimal(tax), included }] : [],
   };
@@ -183,7 +196,7 @@ function cartJson(c, token = null) {
     items: c.items.map(lineJson),
     payments: c.payments,
     fulfillments: fulfillments(c),
-    discount_codes: [],
+    discount_codes: c.codes.map((code) => ({ code, status: off(c, code) > 0n ? "applied" : "pending" })),
   };
 }
 
@@ -271,7 +284,7 @@ const routes = [
     return { ...productJson(p), variants: p.variants.map(variantJson), option_types: p.options, media };
   }],
   ["POST", /^carts$/, () => {
-    const c = { id: randomUUID(), token: randomUUID(), email: null, delivery_method_id: null, shipping_address: null, completed_at: null, order_id: null, items: [], payments: [],
+    const c = { id: randomUUID(), token: randomUUID(), email: null, delivery_method_id: null, shipping_address: null, completed_at: null, order_id: null, items: [], payments: [], codes: [],
       fulfillmentId: randomUUID(), rateIds: Object.fromEntries(offers.map((o) => [o.method.id, randomUUID()])) };
     carts.set(c.id, c);
     return [201, cartJson(c, c.token)];
@@ -299,6 +312,21 @@ const routes = [
     const rate = found.delivery_rates.find((r) => r.id === body.selected_delivery_rate_id) ??
       fail(422, "rate_not_on_fulfillment", {}, { selected_delivery_rate_id: ["is not on this fulfillment"] });
     c.delivery_method_id = rate.delivery_method_id;
+    return cartJson(c);
+  }],
+  ["POST", /^carts\/([^/]+)\/discount_codes$/, ({ params: [id], token, body }) => {
+    const c = editable(cartFor(id, token));
+    const code = String(body.code ?? "").trim().toLowerCase();
+    const coupon = Object.hasOwn(coupons, code) ? coupons[code] : fail(422, "coupon_code_not_found");
+    if (c.codes.includes(code)) fail(422, "coupon_code_already_applied");
+    if (coupon.expired) fail(422, "coupon_code_expired");
+    if (c.codes.some((other) => off(c, other) > 0n) && off(c, code) > 0n) fail(422, "coupon_code_better_exists");
+    c.codes.push(code);
+    return cartJson(c);
+  }],
+  ["DELETE", /^carts\/([^/]+)\/discount_codes\/(.+)$/, ({ params: [id, code], token }) => {
+    const c = editable(cartFor(id, token));
+    c.codes = c.codes.filter((other) => other !== code.trim().toLowerCase());
     return cartJson(c);
   }],
   ["POST", /^carts\/([^/]+)\/items$/, ({ params: [id], token, body }) => {
