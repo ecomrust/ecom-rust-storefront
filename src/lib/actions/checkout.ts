@@ -7,7 +7,7 @@ import { storeClient } from "@/lib/api/client";
 import { readCart, readPlaced, recordPlaced, type CartCookie } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
 import { offlineMethod, openRequirements, paymentState } from "@/lib/checkout/requirements";
-import { cleanAddress, emailValid, unsavedSections } from "@/lib/checkout/input";
+import { cleanAddress, emailValid, sectionValid, unsavedSections } from "@/lib/checkout/input";
 import { purchaseToken, toClientCart } from "@/lib/data/cart";
 import { UUID } from "@/lib/utils/ids";
 import { toMinor } from "@/lib/utils/money";
@@ -30,7 +30,6 @@ const addressSchema = z.strictObject({
 
 const patchSchema = z.strictObject({
   email: z.string().trim().refine(emailValid).optional(),
-  delivery_method_id: id.optional(),
   shipping_address: addressSchema.optional(),
 });
 
@@ -51,6 +50,21 @@ export async function saveCheckout(cartId: string, patch: CheckoutPatch): Promis
   });
 }
 
+const choices = z.array(z.strictObject({ id, selected_delivery_rate_id: id })).min(1).max(20);
+
+export async function saveDelivery(cartId: string, fulfillments: z.input<typeof choices>): Promise<ActionResult<Cart>> {
+  return run(async () => {
+    const input = choices.safeParse(fulfillments);
+    if (!id.safeParse(cartId).success || !input.success) return fail("validation_error");
+    const cart = await ownCart(cartId);
+    if (!cart) return fail("cart_mismatch");
+    const api = storeClient();
+    let saved: Cart | undefined;
+    for (const choice of input.data) saved = await api.selectDeliveryRate(cart, choice.id, choice.selected_delivery_rate_id);
+    return { ok: true, data: toClientCart(saved!) };
+  });
+}
+
 export async function reloadCheckout(cartId: string): Promise<ActionResult<Cart>> {
   return run(async () => {
     const cart = await ownCart(cartId);
@@ -64,7 +78,7 @@ const placement = z.strictObject({
   expected: z.strictObject({
     email: z.string().max(254),
     shipping_address: addressSchema,
-    delivery_method_id: id,
+    delivery_rates: z.record(id, id),
   }),
   paymentMethodId: id.optional(),
   expectedTotal: z.string().regex(/^\d+(\.\d+)?$/),
@@ -99,8 +113,11 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
 
     if (!settled(cart) && paymentState(cart.payments) !== "processing") {
       // Complete only the details the shopper saw on the form.
-      const shown = { email: expected.email, address: cleanAddress(expected.shipping_address), delivery: expected.delivery_method_id };
+      const shown = { email: expected.email, address: cleanAddress(expected.shipping_address), delivery: expected.delivery_rates };
       if (unsavedSections(cart, shown).length) return fail("checkout_unsaved");
+      if (!sectionValid("delivery", shown)) return fail("checkout_incomplete", "checkout_incomplete", {
+        details: { requirements: [{ code: "delivery_method_required", step: "delivery" }] },
+      });
       if (toMinor(cart.total) !== toMinor(expectedTotal)) return fail("cart_changed");
       const open = openRequirements(cart);
       if (open.length) return fail("checkout_incomplete", "checkout_incomplete", { details: { requirements: open } });

@@ -6,7 +6,7 @@ import { routeParams, type Region } from "@/i18n/routing";
 import { storeClient } from "@/lib/api/client";
 import { readCart, readPlaced } from "@/lib/api/cookies";
 import { offlineMethod } from "@/lib/checkout/requirements";
-import { getDeliveryMethods, toClientCart } from "@/lib/data/cart";
+import { toClientCart } from "@/lib/data/cart";
 import { orNotFound } from "@/lib/data/catalog";
 
 export const metadata = { title: "Checkout", robots: { index: false } };
@@ -23,7 +23,7 @@ export default async function Checkout({ params }: { params: Promise<Region & { 
   const cart = toClientCart(await orNotFound(api.getCart(cookie)));
   if (cart.completed_at && cart.order_id) redirect(`${base}/order-placed/${cart.order_id}`);
   if (!cart.items.length) redirect(`${base}/cart`);
-  const [deliveryMethods, payments] = await Promise.all([getDeliveryMethods(), api.listPaymentMethods(cookie)]);
+  const payments = await api.listPaymentMethods(cookie);
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6">
@@ -33,7 +33,7 @@ export default async function Checkout({ params }: { params: Promise<Region & { 
         </Link>
         <h1>{t.checkout.title}</h1>
       </div>
-      <CheckoutForm initial={cart} deliveryMethods={deliveryMethods} paymentMethod={offlineMethod(payments.data)} country={country} />
+      <CheckoutForm initial={cart} paymentMethod={offlineMethod(payments.data)} country={country} />
     </div>
   );
 }

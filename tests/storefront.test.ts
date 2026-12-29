@@ -3,7 +3,7 @@ import type { Cart, Payment, PaymentMethod, ProductDetail } from "@ecom/sdk/type
 import { errorCopy, messagesFor } from "@/i18n";
 import { forwardedAddress } from "@/lib/api/client";
 import { sign, verify } from "@/lib/api/cookies";
-import { addressErrors, cartValues, serverFieldErrors, unsavedSections, type AddressForm } from "@/lib/checkout/input";
+import { addressErrors, cartValues, deliveryChoice, sectionValid, serverFieldErrors, unsavedSections, type AddressForm } from "@/lib/checkout/input";
 import { offlineMethod, openRequirements, paymentState, sectionFor } from "@/lib/checkout/requirements";
 import { parseConfig } from "@/lib/config";
 import { toClientCart } from "@/lib/data/cart";
@@ -85,11 +85,24 @@ describe("checkout", () => {
   });
 
   it("compares form values with what the kernel stores", () => {
-    const cart = { email: "a@b.co", delivery_method_id: "d", shipping_address: { id: "x", city: "C", country_code: "US", address2: null } } as unknown as Cart;
+    const fulfillments = [{ id: "f", fulfillment_type: "shipping", selected_delivery_rate_id: "d", delivery_rates: [{ id: "d" }, { id: "e" }] }];
+    const cart = { email: "a@b.co", fulfillments, shipping_address: { id: "x", city: "C", country_code: "US", address2: null } } as unknown as Cart;
     const values = cartValues(cart);
     expect(unsavedSections(cart, { ...values, email: " A@B.co " })).toEqual([]);
-    expect(unsavedSections(cart, { ...values, address: { ...values.address, postal_code: "2" }, delivery: "e" })).toEqual(["address", "delivery"]);
+    expect(unsavedSections(cart, { ...values, address: { ...values.address, postal_code: "2" }, delivery: { f: "e" } })).toEqual(["address", "delivery"]);
     expect(serverFieldErrors({ "shipping_address.city": ["is invalid"], other: ["x"] })).toEqual({ city: "is invalid" });
+  });
+
+  it("keeps offered delivery choices and preselects only a lone rate", () => {
+    const parcel = (id: string, rates: string[], selected: string | null = null, fulfillment_type = "shipping") =>
+      ({ id, fulfillment_type, selected_delivery_rate_id: selected, delivery_rates: rates.map((r) => ({ id: r })) });
+    const cart = { fulfillments: [parcel("a", ["1"]), parcel("b", ["2", "3"]), parcel("c", ["4", "5"], "5"), parcel("d", ["6"], null, "digital")] } as unknown as Cart;
+    expect(deliveryChoice(cart)).toEqual({ a: "1", b: "", c: "5" });
+    expect(deliveryChoice(cart, { b: "3", c: "gone" })).toEqual({ a: "1", b: "3", c: "5" });
+    const values = cartValues(cart);
+    expect(sectionValid("delivery", { ...values, delivery: deliveryChoice(cart) })).toBe(false);
+    expect(sectionValid("delivery", { ...values, delivery: {} })).toBe(false);
+    expect(sectionValid("delivery", { ...values, delivery: deliveryChoice(cart, { b: "2" }) })).toBe(true);
   });
 
   it("offers only the offline adapter", () => {

@@ -1,4 +1,4 @@
-import type { Address, Cart } from "@ecom/sdk/types";
+import type { Address, Cart, CartFulfillment } from "@ecom/sdk/types";
 
 export const emailValid = (value: string) => value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 
@@ -15,11 +15,32 @@ export function addressErrors(form: AddressForm): Partial<Record<keyof AddressFo
   return errors;
 }
 
+/** Chosen delivery rate id per fulfillment id; an empty string means none is chosen. */
+export type DeliveryChoice = Record<string, string>;
+
 export interface CheckoutValues {
   email: string;
   address: AddressForm;
-  delivery: string;
+  delivery: DeliveryChoice;
 }
+
+export const shipments = (cart: Cart): CartFulfillment[] =>
+  cart.fulfillments.filter((f) => f.fulfillment_type !== "digital" && f.delivery_rates.length > 0);
+
+/** Keeps each choice the cart still offers, falls back to the saved rate, and preselects a lone rate. */
+export function deliveryChoice(cart: Cart, chosen: DeliveryChoice = {}): DeliveryChoice {
+  return Object.fromEntries(
+    shipments(cart).map((f) => {
+      const kept = f.delivery_rates.some((rate) => rate.id === chosen[f.id]) ? chosen[f.id] : undefined;
+      const lone = f.delivery_rates.length === 1 ? f.delivery_rates[0].id : "";
+      return [f.id, kept ?? f.selected_delivery_rate_id ?? lone];
+    }),
+  );
+}
+
+/** The rates offered to the shopper, for spotting a change while an order is placed. */
+export const offeredRates = (cart: Cart) =>
+  JSON.stringify(shipments(cart).map((f) => [f.id, f.delivery_rates.map((rate) => [rate.id, rate.total])]));
 
 export type SavedSection = keyof CheckoutValues;
 export const SAVED_SECTIONS: SavedSection[] = ["email", "address", "delivery"];
@@ -39,21 +60,22 @@ export const cleanAddress = (address: Partial<AddressForm> | Address) =>
 export function sectionValue(section: SavedSection, values: CheckoutValues): string {
   if (section === "email") return asciiLower(values.email.trim());
   if (section === "address") return JSON.stringify(cleanAddress(values.address));
-  return values.delivery;
+  return JSON.stringify(Object.entries(values.delivery).sort(([a], [b]) => a.localeCompare(b)));
 }
 
 export function cartValues(cart: Cart): CheckoutValues {
   return {
     email: cart.email ?? "",
     address: cleanAddress(cart.shipping_address ?? {}),
-    delivery: cart.delivery_method_id ?? "",
+    delivery: Object.fromEntries(shipments(cart).map((f) => [f.id, f.selected_delivery_rate_id ?? ""])),
   };
 }
 
 export function sectionValid(section: SavedSection, values: CheckoutValues): boolean {
   if (section === "email") return emailValid(values.email);
   if (section === "address") return Object.keys(addressErrors(values.address)).length === 0;
-  return Boolean(values.delivery);
+  const rates = Object.values(values.delivery);
+  return rates.length > 0 && rates.every(Boolean);
 }
 
 export function unsavedSections(cart: Cart, values: CheckoutValues): SavedSection[] {
@@ -69,7 +91,7 @@ export function addressPatch(address: AddressForm) {
   return { ...rest, ...(address2 && { address2 }), ...(state_code && { state_code }) };
 }
 
-const INPUTS = new Set<string>(["email", "delivery_method_id", "payment_method_id", ...ADDRESS_FIELDS]);
+const INPUTS = new Set<string>(["email", "selected_delivery_rate_id", "payment_method_id", ...ADDRESS_FIELDS]);
 
 /** Maps kernel `error.fields` paths onto checkout inputs. */
 export function serverFieldErrors(fields: Record<string, string[]>): Record<string, string> {

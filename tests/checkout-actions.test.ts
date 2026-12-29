@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StoreApiError } from "@ecom/sdk";
 
 const id = (n: number) => `00000000-0000-0000-0000-00000000000${n}`;
-const [cartId, methodId, deliveryId, orderId, submissionKey] = [1, 2, 3, 4, 5].map(id);
+const [cartId, methodId, deliveryId, orderId, submissionKey, shipmentId] = [1, 2, 3, 4, 5, 8].map(id);
 
 const state = vi.hoisted(() => ({ api: {} as Record<string, unknown>, placed: [] as unknown[] }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -13,25 +13,30 @@ vi.mock("@/lib/api/cookies", () => ({
   recordPlaced: async (entry: unknown) => void state.placed.push(entry),
 }));
 
-const { placeOrder } = await import("@/lib/actions/checkout");
+const { placeOrder, saveDelivery } = await import("@/lib/actions/checkout");
 
 const shipping_address = { first_name: "A", last_name: "B", address1: "1", city: "C", postal_code: "1", country_code: "US" };
 const input = {
   cartId,
-  expected: { email: "a@b.co", shipping_address, delivery_method_id: deliveryId },
+  expected: { email: "a@b.co", shipping_address, delivery_rates: { [shipmentId]: deliveryId } },
   paymentMethodId: methodId,
   expectedTotal: "10.00",
   submissionKey,
 };
 
+const shipment = (selected: string | null) => ({
+  id: shipmentId, fulfillment_type: "shipping", selected_delivery_rate_id: selected, delivery_rates: [{ id: deliveryId }],
+});
+
 function fakeApi(cart: Record<string, unknown> = {}) {
   const api = {
     getCart: vi.fn(async () => ({
-      id: cartId, email: "a@b.co", shipping_address: { id: "x", ...shipping_address }, delivery_method_id: deliveryId,
+      id: cartId, email: "a@b.co", shipping_address: { id: "x", ...shipping_address }, fulfillments: [shipment(deliveryId)],
       total: "10.00", completed_at: null, order_id: null, payments: [],
       requirements: [{ code: "payment_required", step: "payment" }], ...cart,
     })),
     listPaymentMethods: vi.fn(async () => ({ data: [{ id: methodId, storefront_adapter: "offline", session_required: false, source_required: false }] })),
+    selectDeliveryRate: vi.fn(async () => ({ id: cartId, token: "t", fulfillments: [shipment(deliveryId)] })),
     createPayment: vi.fn(async () => ({})),
     completeCart: vi.fn(async (_auth: { idempotencyKey?: string }, _total: string) => ({ kind: "order", order: { id: orderId } })),
   };
@@ -63,6 +68,8 @@ describe("placeOrder", () => {
     ["validation_error", { input: { ...input, submissionKey: "nope" } }],
     ["cart_mismatch", { input: { ...input, cartId: id(6) } }],
     ["checkout_unsaved", { cart: { email: "old@b.co" } }],
+    ["checkout_unsaved", { cart: { fulfillments: [shipment(null)] } }],
+    ["checkout_incomplete", { cart: { fulfillments: [] }, input: { ...input, expected: { ...input.expected, delivery_rates: {} } } }],
     ["cart_changed", { cart: { total: "11.00" } }],
     ["checkout_incomplete", { cart: { requirements: [{ code: "not_orderable", step: "cart" }] } }],
     ["provider_outcome_unknown", { cart: { payments: [{ status: "processing", outcome_unknown: true }] } }],
@@ -89,5 +96,16 @@ describe("placeOrder", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("saveDelivery", () => {
+  it("selects each rate on the shopper's own cart", async () => {
+    const api = fakeApi();
+    const choice = [{ id: shipmentId, selected_delivery_rate_id: deliveryId }];
+    expect(await saveDelivery(cartId, choice)).toEqual({ ok: true, data: { id: cartId, fulfillments: [shipment(deliveryId)] } });
+    expect(api.selectDeliveryRate).toHaveBeenCalledWith({ id: cartId, token: "t" }, shipmentId, deliveryId);
+    expect(await saveDelivery(id(6), choice)).toMatchObject({ ok: false, error: { code: "cart_mismatch" } });
+    expect(await saveDelivery(cartId, [])).toMatchObject({ ok: false, error: { code: "validation_error" } });
   });
 });
