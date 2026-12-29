@@ -23,9 +23,9 @@ export function CartPage({ initial }: { initial: Cart | null }) {
           <CartLines cart={cart} />
         </Card>
       </div>
-      <aside aria-label={t.cart.summary} className="flex flex-col gap-4 rounded-lg border border-border bg-surface p-4">
+      <aside aria-label={t.cart.summary} className="flex min-w-0 flex-col gap-4 rounded-lg border border-border bg-surface p-4">
         <h2>{t.cart.summary}</h2>
-        <OrderTotals totals={cart} locale={locale} t={t} />
+        <OrderTotals totals={cart} locale={locale} t={t} updating={pending !== null || cart.totals_stale} />
         {cart.totals_stale || pending || cartProblems(cart).length > 0 ? (
           <Button variant="primary" disabled>
             {cart.totals_stale ? t.totals.updating : t.cart.checkout}

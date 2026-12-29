@@ -42,6 +42,7 @@ export const en = {
     sku: "SKU",
     gallery: "Product images",
     showImage: (n: number) => `Show image ${n}`,
+    inclTax: "Incl. tax",
     quantity: "Quantity",
     decrease: "Decrease quantity",
     increase: "Increase quantity",
@@ -59,9 +60,13 @@ export const en = {
   totals: {
     item_total: "Subtotal",
     delivery_total: "Delivery",
-    discount_total: "Discount",
-    additional_tax_total: "Tax",
     total: "Total",
+    included_tax_total: "Included tax",
+    includesTax: (amount: string) => `Includes ${amount} tax`,
+    gift_card_total: "Gift card applied",
+    store_credit_total: "Store credit applied",
+    amount_due: "Amount due",
+    empty: "No discounts, fees, or taxes apply yet.",
     updating: "Updating totals",
   },
   checkout: {

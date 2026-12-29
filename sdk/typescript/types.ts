@@ -17,6 +17,7 @@ export interface Store {
   default_currency: string;
   default_locale: string;
   default_country_code: string;
+  tax_inclusive: boolean;
   server_side_key: boolean;
 }
 
@@ -130,13 +131,47 @@ export interface CartFulfillment {
   delivery_rates: DeliveryRate[];
 }
 
-export interface Cart {
+/** A discount or fee. `amount` is a non-negative magnitude. */
+export interface Adjustment {
   id: string;
-  email: string | null;
+  label: string;
+  amount: Decimal;
+}
+
+export interface TaxLine {
+  id: string;
+  name: string;
+  /** A fraction such as "0.1". */
+  rate: Decimal;
+  amount: Decimal;
+  included: boolean;
+}
+
+export interface Totals {
   currency: string;
   item_total: Decimal;
   delivery_total: Decimal;
+  discount_total: Decimal;
+  fee_total: Decimal;
+  included_tax_total: Decimal;
+  additional_tax_total: Decimal;
   total: Decimal;
+  amount_due: Decimal;
+  gift_card_total?: Decimal;
+  store_credit_total?: Decimal;
+  discounts: Adjustment[];
+  fees: Adjustment[];
+  tax_lines: TaxLine[];
+}
+
+export interface DiscountCode {
+  code: string;
+  status: "applied" | "pending";
+}
+
+export interface Cart extends Totals {
+  id: string;
+  email: string | null;
   total_quantity: number;
   totals_stale: boolean;
   delivery_method_id: string | null;
@@ -150,6 +185,7 @@ export interface Cart {
   items: Line[];
   payments: Payment[];
   fulfillments: CartFulfillment[];
+  discount_codes: DiscountCode[];
 }
 
 export interface CreatedCart extends Cart {
@@ -182,7 +218,7 @@ export interface PaymentMethod {
   storefront_adapter: string | null;
 }
 
-export interface Order {
+export interface Order extends Totals {
   id: string;
   number: string;
   status: string;
@@ -190,12 +226,6 @@ export interface Order {
   fulfillment_status: string;
   cart_id: string | null;
   email: string | null;
-  currency: string;
-  item_total: Decimal;
-  delivery_total: Decimal;
-  discount_total: Decimal;
-  additional_tax_total: Decimal;
-  total: Decimal;
   total_quantity: number;
   completed_at: string | null;
   canceled_at: string | null;

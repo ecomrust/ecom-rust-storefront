@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { ProductDetails } from "@/components/products/product-details";
 import { routeParams, type Region } from "@/i18n/routing";
-import { getProduct, pathSegment } from "@/lib/data/catalog";
+import { getProduct, pathSegment, taxInclusive } from "@/lib/data/catalog";
 import { productPath } from "@/lib/utils/paths";
 
 type Params = Promise<Region & { slug: string }>;
@@ -19,5 +19,5 @@ export default async function ProductPage({ params, searchParams }: { params: Pa
   const { variant } = await searchParams;
   const variantId = typeof variant === "string" ? variant : undefined;
   if (product.slug !== key) redirect(`${base}${productPath(product.slug)}${variantId ? `?variant=${encodeURIComponent(variantId)}` : ""}`);
-  return <ProductDetails key={product.id} product={product} variantId={variantId} />;
+  return <ProductDetails key={product.id} product={product} variantId={variantId} inclusive={await taxInclusive()} />;
 }
