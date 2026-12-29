@@ -24,7 +24,7 @@ function csp() {
     "default-src 'self'",
     `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
-    // Product images are absolute URLs on the kernel's public_url, which need not match ECOM_API_URL.
+    // Product images are absolute URLs on the kernel's public_url, which need not match the configured API origin.
     "img-src 'self' data: https: http:",
     "connect-src 'self'",
     "font-src 'self'",
