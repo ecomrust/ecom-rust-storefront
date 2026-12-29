@@ -154,18 +154,6 @@ async function completeOnce(cookie: CartCookie, key: string, expectedTotal: stri
   }
 }
 
-/** Tax outages share `provider_unavailable`, so payment outages get their own code. */
-async function paymentCall<T>(call: Promise<T>): Promise<T> {
-  try {
-    return await call;
-  } catch (error) {
-    if (error instanceof StoreApiError && error.code === "provider_unavailable") {
-      throw new StoreApiError(error.status, "payment_provider_unavailable", error.message);
-    }
-    throw error;
-  }
-}
-
 /** Whether the session this browser opened for the cart has already taken or started a payment. */
 async function paying(cookie: CartCookie, key: string): Promise<boolean> {
   const stored = await readPayment();
@@ -175,7 +163,7 @@ async function paying(cookie: CartCookie, key: string): Promise<boolean> {
     let session = await api.getPaymentSession(cookie, stored.session_id);
     // The shopper may have paid and come back with the browser's Back button.
     if (session.status === "pending") {
-      session = await paymentCall(api.completePaymentSession({ ...cookie, idempotencyKey: `${key}:recheck` }, session.id, {}));
+      session = await api.completePaymentSession({ ...cookie, idempotencyKey: `${key}:recheck` }, session.id, {});
     }
     return session.status === "processing" || session.status === "completed";
   } catch (error) {
@@ -186,11 +174,11 @@ async function paying(cookie: CartCookie, key: string): Promise<boolean> {
 
 async function openSession(cookie: CartCookie, methodId: string, expectedTotal: string, key: string): Promise<ActionResult<Placed>> {
   const { siteUrl, devPaymentOrigin } = getConfig();
-  const session = await paymentCall(storeClient().createPaymentSession(
+  const session = await storeClient().createPaymentSession(
     { ...cookie, idempotencyKey: `${key}:session` },
     methodId,
     `${siteUrl}${confirmPath(cookie.id)}`,
-  ));
+  );
   if (toMinor(session.amount) !== toMinor(expectedTotal)) return fail("cart_changed");
   if (session.status === "processing" || session.status === "completed") {
     await writePayment({ cart_id: cookie.id, session_id: session.id, key });
@@ -243,7 +231,7 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
           details: { requirements: [{ code: "payment_method_unavailable", step: "payment" }] },
         });
         if (isHosted(method)) return openSession(cookie, method.id, expectedTotal, submissionKey);
-        await paymentCall(api.createPayment({ ...cookie, idempotencyKey: `${submissionKey}:payment` }, paymentMethodId));
+        await api.createPayment({ ...cookie, idempotencyKey: `${submissionKey}:payment` }, paymentMethodId);
       }
     }
 

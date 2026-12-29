@@ -155,10 +155,10 @@ describe("hosted payment", () => {
     expect(state.payment).toBeUndefined();
   });
 
-  it("names an unavailable payment provider", async () => {
+  it("reports an unavailable provider during payment", async () => {
     const api = hostedApi();
     api.createPaymentSession.mockRejectedValueOnce(new StoreApiError(503, "provider_unavailable", ""));
-    expect(await placeOrder(input)).toMatchObject({ ok: false, error: { code: "payment_provider_unavailable" } });
+    expect(await placeOrder(input)).toMatchObject({ ok: false, error: { code: "provider_unavailable" } });
   });
 
   it("confirms a payment already under way instead of opening another", async () => {

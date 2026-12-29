@@ -185,7 +185,7 @@ export const en = {
     provider_outcome_unknown: "Payment outcome is unknown. Do not retry. Staff will confirm the payment on the order.",
     checkout_unsaved: "Some checkout details are not saved yet. Check them and place the order again.",
     cart_changed: "Your cart total changed. Review the new total and place the order again.",
-    payment_provider_unavailable: "The payment provider is unavailable right now. Try again shortly.",
+    provider_unavailable: "A service needed for checkout is unavailable right now. Try again shortly.",
     payment_unavailable: "Could not open the payment page. Choose a payment method and try again.",
     provider_refused: "Could not open the payment page. Choose a payment method and try again.",
     invalid_return_url: "Could not open the payment page. Choose a payment method and try again.",

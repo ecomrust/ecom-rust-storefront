@@ -319,6 +319,6 @@ test("labels offline methods by name and explains a payment provider outage", as
   await page.getByRole("radio", { name: /^Card/ }).check();
   await control({ cart: cartId, providerDown: true });
   await page.getByRole("button", { name: "Continue to payment" }).click();
-  await expect(page.getByText("The payment provider is unavailable right now. Try again shortly.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("A service needed for checkout is unavailable right now. Try again shortly.")).toBeVisible({ timeout: 30_000 });
   await expectNoOverflow(page);
 });
