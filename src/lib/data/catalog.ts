@@ -47,8 +47,7 @@ export const getStore = cache(async () => (await api()).getStore());
 
 export const storeName = async () => (await optional(getStore, undefined))?.name;
 
-export const navCategories = async () =>
-  optional(async () => (await (await api()).listCategories()).data.filter((c) => !c.parent_id), []);
+export const listCategories = cache(() => optional(async () => (await (await api()).listCategories()).data, []));
 
 export const getProduct = cache(async (slug: string) => orNotFound((await api()).getProduct(slug)));
 

@@ -1,5 +1,4 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { getConfig } from "@/lib/config";
 import { defaultRegion, prefix } from "@/i18n/routing";
 
 export function proxy(request: NextRequest) {
@@ -25,7 +24,8 @@ function csp() {
     "default-src 'self'",
     `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
-    `img-src 'self' data: ${getConfig().imagesUrl}`,
+    // Product images are absolute URLs on the kernel's public_url, which need not match ECOM_API_URL.
+    "img-src 'self' data: https: http:",
     "connect-src 'self'",
     "font-src 'self'",
     "object-src 'none'",

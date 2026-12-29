@@ -9,7 +9,6 @@ export const en = {
     closeMenu: "Close menu",
     openCart: "Open cart",
     closeCart: "Close cart",
-    cart: "Cart",
   },
   home: {
     intro: "Browse the catalog and check out as a guest.",

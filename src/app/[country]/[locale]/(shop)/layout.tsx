@@ -5,16 +5,16 @@ import { CartProvider } from "@/contexts/cart";
 import { messagesFor } from "@/i18n";
 import { routeParams, type RegionParams } from "@/i18n/routing";
 import { getCart } from "@/lib/data/cart";
-import { navCategories, storeName } from "@/lib/data/catalog";
+import { listCategories, storeName } from "@/lib/data/catalog";
 
 export default async function ShopLayout({ children, params }: { children: React.ReactNode; params: RegionParams }) {
   const { locale } = await routeParams(params);
   const t = messagesFor(locale);
-  const [name, categories, cart] = await Promise.all([storeName(), navCategories(), getCart().catch(() => null)]);
+  const [name, categories, cart] = await Promise.all([storeName(), listCategories(), getCart().catch(() => null)]);
   return (
     <CartProvider initial={cart}>
       <SkipLink label={t.skip} />
-      <Header name={name ?? t.storefront} categories={categories} />
+      <Header name={name ?? t.storefront} categories={categories.filter((c) => !c.parent_id)} />
       <Main>{children}</Main>
       <footer className="border-t border-border bg-surface">
         <p className="mx-auto max-w-content px-4 py-6 text-label text-muted">{name ?? t.storefront}</p>

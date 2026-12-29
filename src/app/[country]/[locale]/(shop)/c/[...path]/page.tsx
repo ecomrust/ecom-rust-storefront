@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { ProductListing } from "@/components/products/product-listing";
 import { messagesFor } from "@/i18n";
 import { routeParams, type Region } from "@/i18n/routing";
-import { getCategory, listProducts, pathSegment } from "@/lib/data/catalog";
+import { ButtonLink } from "@/components/ui";
+import { getCategory, listCategories, listProducts, pathSegment } from "@/lib/data/catalog";
 import { parseListingParams } from "@/lib/utils/listing";
 import { categoryPath } from "@/lib/utils/paths";
 
@@ -25,7 +26,8 @@ export default async function CategoryPage({
   const t = messagesFor(locale);
   const query = parseListingParams(await searchParams);
   const category = await load(params);
-  const page = await listProducts(query, category.id);
+  const [page, categories] = await Promise.all([listProducts(query, category.id), listCategories()]);
+  const children = categories.filter((c) => c.parent_id === category.id);
   return (
     <ProductListing
       title={category.name}
@@ -36,6 +38,16 @@ export default async function CategoryPage({
       locale={locale}
       t={t}
       empty={t.empty.category}
-    />
+    >
+      {children.length > 0 && (
+        <nav className="mt-2 flex flex-wrap gap-2">
+          {children.map((child) => (
+            <ButtonLink key={child.id} href={`${base}${categoryPath(child.permalink)}`}>
+              {child.name}
+            </ButtonLink>
+          ))}
+        </nav>
+      )}
+    </ProductListing>
   );
 }

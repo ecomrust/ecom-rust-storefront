@@ -49,7 +49,7 @@ function CartLine({ line, cart, onNavigate }: { line: Line; cart: Cart; onNaviga
   return (
     <li className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
       <div className="flex justify-between gap-4">
-        <div className="min-w-0">
+        <div className="flex min-w-0 flex-col">
           <Link href={`${base}/products/${line.product_id}`} onClick={onNavigate} className="font-semibold break-words hover:underline">
             {line.name}
           </Link>
@@ -60,7 +60,7 @@ function CartLine({ line, cart, onNavigate }: { line: Line; cart: Cart; onNaviga
       </div>
       <div className="flex items-center justify-between gap-4">
         <QuantityPicker value={line.quantity} label={`${t.product.quantity}: ${line.name}`} disabled={pending !== null} onChange={(q) => updateItem(line.id, q)} />
-        <Button variant="destructive" aria-label={`${t.cart.remove}: ${line.name}`} className="px-0" disabled={pending !== null} onClick={() => setConfirming(true)}>
+        <Button variant="destructive" aria-label={`${t.cart.remove}: ${line.name}`} square disabled={pending !== null} onClick={() => setConfirming(true)}>
           <Icon name="trash" />
         </Button>
       </div>

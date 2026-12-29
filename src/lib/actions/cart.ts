@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { StoreApiError, type Cart } from "@ecom/sdk";
 import { storeClient } from "@/lib/api/client";
-import { readCart, writeCart, type CartCookie } from "@/lib/api/cookies";
+import { readCart, recordPlaced, writeCart, type CartCookie } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
 import { isNotFound, toClientCart } from "@/lib/data/cart";
 import { UUID } from "@/lib/utils/ids";
@@ -34,8 +34,11 @@ export async function addToCart(variantId: string, count: number): Promise<Actio
       try {
         return done(await api.addItem(cart, variantId, count));
       } catch (error) {
-        const gone = isNotFound(error) || (error instanceof StoreApiError && error.code === "cart_completed");
-        if (!gone) throw error;
+        if (error instanceof StoreApiError && error.code === "cart_completed") {
+          // Keep access to an order whose completion response never arrived.
+          const { order_id } = await api.getCart(cart);
+          if (order_id) await recordPlaced({ cart_id: cart.id, id: order_id, token: cart.token });
+        } else if (!isNotFound(error)) throw error;
       }
     }
     return done(await api.addItem(await newCart(), variantId, count));
@@ -58,4 +61,18 @@ export async function updateCartItem(cartId: string, itemId: string, count: numb
 
 export async function removeCartItem(cartId: string, itemId: string): Promise<ActionResult<Cart>> {
   return editLine(cartId, itemId, (cart) => storeClient().removeItem(cart, itemId));
+}
+
+export async function reloadCart(): Promise<ActionResult<Cart | null>> {
+  return run(async () => {
+    const cart = await readCart();
+    if (!cart) return { ok: true, data: null };
+    try {
+      const current = await storeClient().getCart(cart);
+      return { ok: true, data: current.completed_at ? null : toClientCart(current) };
+    } catch (error) {
+      if (isNotFound(error)) return { ok: true, data: null };
+      throw error;
+    }
+  });
 }

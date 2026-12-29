@@ -9,16 +9,17 @@ const variants: Record<Variant, string> = {
   destructive: "border border-destructive bg-surface text-destructive hover:bg-destructive/5",
 };
 
-const button = (variant: Variant, className = "") =>
-  `inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-2 rounded-md px-4 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${variants[variant]} ${className}`;
+const button = (variant: Variant, className = "", square = false) =>
+  `inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-2 rounded-md py-2 ${square ? "w-11 shrink-0" : "px-4"} font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${variants[variant]} ${className}`;
 
 export function Button({
   variant = "outline",
   className,
+  square,
   type = "button",
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant }) {
-  return <button type={type} className={button(variant, className)} {...props} />;
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; square?: boolean }) {
+  return <button type={type} className={button(variant, className, square)} {...props} />;
 }
 
 export function ButtonLink({

@@ -117,6 +117,9 @@ export function CheckoutForm({
   if (!missing.address && !validAddress) missing.address = t.requirements.ship_address_required;
   if (owed && !payWith) missing.payment ??= t.requirements.payment_required;
 
+  // The cart banners above already explain these.
+  const cartOnly = problems.length > 0 && (error?.code === "out_of_stock" || (error?.code === "checkout_incomplete" && !Object.keys(missing).length));
+
   const ready = !Object.keys(missing).length && !problems.length && !saving && !dirty && !cart.totals_stale && state !== "processing";
 
   async function submit() {
@@ -154,7 +157,7 @@ export function CheckoutForm({
   const deliveryOptions = offered.length ? offered : deliveryMethods.slice(0, 1);
 
   return (
-    <div className="mx-auto grid max-w-5xl items-start gap-8 md:grid-cols-[minmax(0,640px)_minmax(280px,1fr)]">
+    <div className="grid items-start gap-8 md:grid-cols-[minmax(0,640px)_minmax(280px,1fr)]">
       <form
         noValidate
         className="flex min-w-0 flex-col gap-6"
@@ -240,7 +243,7 @@ export function CheckoutForm({
             <Section title={t.checkout.payment}>
               {paymentMethod ? (
                 <Choice name="payment" checked={payWith === paymentMethod.id} onSelect={() => setPayWith(paymentMethod.id)} label={t.checkout.payLater}>
-                  <span className="text-label text-muted">{t.checkout.payLaterHelp}</span>
+                  <span className="text-label text-muted">{paymentMethod.description || t.checkout.payLaterHelp}</span>
                 </Choice>
               ) : (
                 <p className="text-destructive">{t.checkout.noPayment}</p>
@@ -272,7 +275,7 @@ export function CheckoutForm({
               {state === "processing" ? (
                 <Banner>{t.errors.processing}</Banner>
               ) : (
-                error && (
+                error && !cartOnly && (
                   <Banner>
                     {errorCopy(t, error.code)}
                     {error.code === "cart_changed" && ` ${t.totals.total}: ${formatMoney(cart.total, cart.currency, locale)}`}{" "}
@@ -314,9 +317,9 @@ function CartLink({ base, t }: { base: string; t: Messages }) {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <fieldset className="flex min-w-0 flex-col gap-4 rounded-lg border border-border bg-surface p-4">
+    <fieldset className="min-w-0 rounded-lg border border-border bg-surface p-4">
       <legend className="float-left mb-4 w-full text-heading font-semibold">{title}</legend>
-      {children}
+      <div className="clear-both">{children}</div>
     </fieldset>
   );
 }

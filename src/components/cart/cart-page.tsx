@@ -1,14 +1,19 @@
 "use client";
 
+import { useEffect } from "react";
+import type { Cart } from "@ecom/sdk/types";
 import { OrderTotals } from "@/components/order/totals";
 import { Button, ButtonLink, Card } from "@/components/ui";
 import { useCart } from "@/contexts/cart";
 import { useStore } from "@/contexts/store";
+import { cartProblems } from "@/lib/checkout/requirements";
 import { CartLines, EmptyCart } from "./cart-lines";
 
-export function CartPage() {
+export function CartPage({ initial }: { initial: Cart | null }) {
   const { base, locale, t } = useStore();
-  const { cart, pending } = useCart();
+  const { cart, pending, replace } = useCart();
+  // The shop layout persists across navigation, so seed it with this page's fresh read.
+  useEffect(() => replace(initial), [initial, replace]);
   if (!cart?.items.length) return <EmptyCart />;
   return (
     <div className="grid items-start gap-8 md:grid-cols-[1fr_320px]">
@@ -21,7 +26,7 @@ export function CartPage() {
       <aside aria-label={t.cart.summary} className="flex flex-col gap-4 rounded-lg border border-border bg-surface p-4">
         <h2>{t.cart.summary}</h2>
         <OrderTotals totals={cart} locale={locale} t={t} />
-        {cart.totals_stale || pending ? (
+        {cart.totals_stale || pending || cartProblems(cart).length > 0 ? (
           <Button variant="primary" disabled>
             {cart.totals_stale ? t.totals.updating : t.cart.checkout}
           </Button>

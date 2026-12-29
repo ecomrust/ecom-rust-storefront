@@ -44,7 +44,7 @@ export function Dialog({
         <div className="flex items-center justify-between gap-4">
           <h2 id={titleId}>{title}</h2>
           {closeLabel && (
-            <Button aria-label={closeLabel} onClick={onClose} className="px-0">
+            <Button aria-label={closeLabel} onClick={onClose} square>
               <Icon name="close" />
             </Button>
           )}

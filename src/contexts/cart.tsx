@@ -3,7 +3,7 @@
 import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import type { Cart } from "@ecom/sdk/types";
-import { addToCart, removeCartItem, updateCartItem } from "@/lib/actions/cart";
+import { addToCart, reloadCart, removeCartItem, updateCartItem } from "@/lib/actions/cart";
 import type { ActionError, ActionResult } from "@/types/action";
 
 interface CartValue {
@@ -12,6 +12,7 @@ interface CartValue {
   error: (ActionError & { source: string }) | null;
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
+  replace: (cart: Cart | null) => void;
   addItem: (variantId: string, quantity: number) => Promise<void>;
   updateItem: (itemId: string, quantity: number) => Promise<void>;
   removeItem: (itemId: string) => Promise<void>;
@@ -58,9 +59,16 @@ export function CartProvider({ initial, children }: { initial: Cart | null; chil
     pending,
     error,
     drawerOpen,
+    replace: setCart,
     setDrawerOpen: (open) => {
       setError(null);
       setDrawerOpen(open);
+      if (open && cart) {
+        queue.current = queue.current.then(async () => {
+          const result = await reloadCart().catch(() => undefined);
+          if (result?.ok) setCart(result.data);
+        });
+      }
     },
     addItem: async (variantId, quantity) => {
       if (await mutate(`add:${variantId}`, () => addToCart(variantId, quantity))) setDrawerOpen(true);

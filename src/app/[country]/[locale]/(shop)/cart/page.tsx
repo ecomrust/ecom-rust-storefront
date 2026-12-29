@@ -7,12 +7,11 @@ export const metadata = { title: "Cart", robots: { index: false } };
 
 export default async function Cart({ params }: { params: RegionParams }) {
   const { locale } = await routeParams(params);
-  // Surfaces a failed cart read through the error boundary.
-  await getCart();
+  const cart = await getCart();
   return (
     <div className="flex flex-col gap-6">
       <h1>{messagesFor(locale).cart.title}</h1>
-      <CartPage />
+      <CartPage initial={cart} />
     </div>
   );
 }
