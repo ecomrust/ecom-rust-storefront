@@ -15,6 +15,8 @@ npm run dev
 
 Open http://localhost:3001. `npm run build` does not need a reachable API. `npm start` requires `ECOM_COOKIE_SECRET`. When the kernel `server.public_url` differs from `ECOM_API_URL`, set `ECOM_IMAGE_ORIGIN` to that origin so product images load.
 
+When reverse proxies sit in front of the storefront, set `ECOM_TRUSTED_PROXY_HOPS` to their number. The storefront then forwards each shopper's address from `X-Forwarded-For` as `X-Ecom-Buyer-IP`, so the kernel rate-limits shoppers separately. The storefront must be reachable only through those proxies, and each proxy must append to `X-Forwarded-For`. The default `0` forwards no address, and every shopper shares the storefront server's rate limit.
+
 ## Layout
 
 - `sdk/typescript/` Store API client, wire types, and the recorded OpenAPI document.
@@ -36,3 +38,11 @@ npm run e2e
 ```bash
 E2E_LIVE=1 ECOM_API_URL=http://localhost:8080 ECOM_PUBLISHABLE_KEY="$ECOM_PUBLISHABLE_KEY" npm run e2e
 ```
+
+That run skips the two delivery-rate tests that need the seeded delivery offer. To run them on a real kernel:
+
+```bash
+ECOM_BIN=/path/to/ecom node e2e/live-run.mjs
+```
+
+`e2e/live-run.mjs` starts a temporary SQLite kernel, seeds a product and the delivery offer, runs the suite, and stops the kernel.

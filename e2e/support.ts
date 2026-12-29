@@ -9,7 +9,7 @@ export const shop = "/us/en";
 
 export async function storeApi(path: string, init: { method?: string; body?: unknown; token?: string } = {}) {
   const method = init.method ?? "GET";
-  const headers: Record<string, string> = { "x-ecom-api-key": apiKey, "content-type": "application/json" };
+  const headers: Record<string, string> = { "x-ecom-api-key": apiKey, "content-type": "application/json", "x-ecom-buyer-ip": "192.0.2.1" };
   if (init.token) headers["x-ecom-cart-token"] = init.token;
   if (method !== "GET") headers["idempotency-key"] = crypto.randomUUID();
   const response = await fetch(`${apiUrl}/api/v1/store${path}`, {
@@ -77,7 +77,7 @@ export async function expectNoOverflow(page: Page) {
   expect(overflow).toBeLessThanOrEqual(0);
 }
 
-export const deliverySection = (page: Page) => page.getByRole("group", { name: "Delivery method" }).first();
+export const deliverySection = (page: Page) => page.getByRole("group", { name: "Delivery method" });
 
 export async function fillAddress(page: Page) {
   const fields: Record<string, string> = {

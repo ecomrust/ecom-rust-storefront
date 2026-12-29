@@ -283,8 +283,12 @@ export function CheckoutForm({
   if (error && !cartOnly && !bannerCodes.includes(error.code)) bannerCodes.push(error.code);
 
   const addressValid = sectionValid("address", values);
-  const addressPending = addressValid && unsavedSections(cart, values).includes("address");
+  const unsaved = unsavedSections(cart, values);
+  const addressPending = addressValid && unsaved.includes("address");
   const addressFailed = addressPending && failures.address?.value === sectionValue("address", values);
+  const deliveryPending =
+    addressValid && !addressPending && unsaved.includes("delivery") && sectionValid("delivery", values) &&
+    failures.delivery?.value !== sectionValue("delivery", values);
   const parcels = shipments(cart);
 
   return (
@@ -340,7 +344,7 @@ export function CheckoutForm({
               })}
             </div>
           </Section>
-          <Section title={t.checkout.delivery} busy={addressPending && !addressFailed}>
+          <Section title={t.checkout.delivery} busy={(addressPending && !addressFailed) || deliveryPending}>
             {!addressValid ? (
               <p className="text-muted">{t.checkout.deliveryNeedsAddress}</p>
             ) : addressFailed ? (
@@ -359,33 +363,35 @@ export function CheckoutForm({
               <div className="flex flex-col gap-4">
                 {parcels.map((parcel, index) => {
                   const name = `delivery-${parcel.id}`;
+                  const rates = parcel.delivery_rates.map((rate) => (
+                    <Choice
+                      key={rate.id}
+                      name={name}
+                      checked={delivery[parcel.id] === rate.id}
+                      error={delivery[parcel.id] === rate.id ? inputErrors.selected_delivery_rate_id : undefined}
+                      onSelect={() => {
+                        edit({ delivery: { ...valuesRef.current.delivery, [parcel.id]: rate.id } });
+                        void flush(false);
+                      }}
+                      label={rate.name}
+                    >
+                      <span className="text-label text-muted">
+                        {isZero(rate.total) ? t.checkout.free : <span className="tabular-nums">{formatMoney(rate.total, parcel.currency, locale)}</span>}
+                      </span>
+                      {rate.estimated_delivery_date && (
+                        <time dateTime={rate.estimated_delivery_date} className="text-label text-muted">
+                          {t.checkout.estimatedDelivery(calendarDate(rate.estimated_delivery_date, locale))}
+                        </time>
+                      )}
+                    </Choice>
+                  ));
+                  if (parcels.length === 1) {
+                    return <div key={parcel.id} className="flex flex-col gap-2">{rates}</div>;
+                  }
                   return (
                     <fieldset key={parcel.id} className="flex min-w-0 flex-col gap-2">
-                      <legend className={parcels.length > 1 ? "mb-2 text-label font-semibold" : "sr-only"}>
-                        {parcels.length > 1 ? t.checkout.shipment(index + 1, parcels.length) : t.checkout.delivery}
-                      </legend>
-                      {parcel.delivery_rates.map((rate) => (
-                        <Choice
-                          key={rate.id}
-                          name={name}
-                          checked={delivery[parcel.id] === rate.id}
-                          error={delivery[parcel.id] === rate.id ? inputErrors.selected_delivery_rate_id : undefined}
-                          onSelect={() => {
-                            edit({ delivery: { ...valuesRef.current.delivery, [parcel.id]: rate.id } });
-                            void flush(false);
-                          }}
-                          label={rate.name}
-                        >
-                          <span className="text-label text-muted">
-                            {isZero(rate.total) ? t.checkout.free : <span className="tabular-nums">{formatMoney(rate.total, parcel.currency, locale)}</span>}
-                          </span>
-                          {rate.estimated_delivery_date && (
-                            <time dateTime={rate.estimated_delivery_date} className="text-label text-muted">
-                              {t.checkout.estimatedDelivery(calendarDate(rate.estimated_delivery_date, locale))}
-                            </time>
-                          )}
-                        </Choice>
-                      ))}
+                      <legend className="mb-2 text-label font-semibold">{t.checkout.shipment(index + 1, parcels.length)}</legend>
+                      {rates}
                     </fieldset>
                   );
                 })}

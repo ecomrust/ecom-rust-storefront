@@ -166,6 +166,19 @@ test("loads delivery rates after an address and retries a failed load", async ({
   expect((await kernelCart(page)).shipping_address.city).toBe("Dallas");
 });
 
+test("marks delivery busy while a chosen rate saves", async ({ page }) => {
+  const actions = await intercept(page);
+  await openCheckout(page);
+  const delivery = deliverySection(page);
+  const release = actions.hold("selected_delivery_rate_id");
+  await fillAddress(page);
+  await delivery.getByRole("radio").first().check();
+  await expect.poll(() => actions.sent).toContain("selected_delivery_rate_id");
+  await expect(delivery).toHaveAttribute("aria-busy", "true");
+  release();
+  await expect(delivery).not.toHaveAttribute("aria-busy");
+});
+
 test("saves a lone delivery rate and explains an address without delivery", async ({ page }) => {
   test.skip(!deliveryFixture, "needs the seeded delivery offer");
   await openCheckout(page);
