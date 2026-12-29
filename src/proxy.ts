@@ -1,8 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getConfig } from "@/lib/config";
 import { defaultRegion, prefix } from "@/i18n/routing";
+import { forwardedAddress, storeClient } from "@/lib/api/client";
+import { ACCESS, cookieIn, REFRESH, type AccessCookie, type CookieWrite } from "@/lib/api/cookies";
+import { expiring, refreshWrites } from "@/lib/api/session";
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const base = prefix(defaultRegion());
   if (pathname !== base && !pathname.startsWith(`${base}/`)) {
@@ -14,6 +17,16 @@ export function proxy(request: NextRequest) {
     url.pathname = rest ? `${base}/${rest}` : base;
     return NextResponse.redirect(url);
   }
+  let writes: CookieWrite[] = [];
+  const refresh = cookieIn<string>(request.cookies, REFRESH);
+  if (refresh && expiring(cookieIn<AccessCookie>(request.cookies, ACCESS))) {
+    const buyer = forwardedAddress(request.headers.get("x-forwarded-for"), getConfig().trustedProxyHops);
+    ({ writes } = await refreshWrites(storeClient(), refresh, buyer));
+    for (const { name, value, maxAge } of writes) {
+      if (maxAge) request.cookies.set(name, value);
+      else request.cookies.delete(name);
+    }
+  }
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const policy = csp(nonce);
   const headers = new Headers(request.headers);
@@ -21,6 +34,7 @@ export function proxy(request: NextRequest) {
   headers.set("Content-Security-Policy", policy);
   const response = NextResponse.next({ request: { headers } });
   response.headers.set("Content-Security-Policy", policy);
+  for (const write of writes) response.cookies.set(write);
   return response;
 }
 

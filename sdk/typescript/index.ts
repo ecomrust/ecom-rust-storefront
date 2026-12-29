@@ -9,6 +9,10 @@ export interface StoreClientOptions {
   fetch?: typeof fetch;
   /** Resolves the shopper's address for each call, so one shared client can serve every request. */
   buyerIp?: () => Promise<string | undefined>;
+  /** Resolves the signed-in customer's access token for purchase and account calls. */
+  accessToken?: () => Promise<string | undefined>;
+  /** Answers a rejected access token with a fresh one, so the call is retried once. */
+  refreshAccess?: (rejected: string) => Promise<string | undefined>;
 }
 
 /** Credentials and scope for calls about one guest cart. */
@@ -44,6 +48,9 @@ interface Call {
   body?: unknown;
   token?: string;
   idempotencyKey?: string;
+  /** Whether the call needs the customer's access token. */
+  customer?: boolean;
+  buyerIp?: string;
 }
 
 const seg = encodeURIComponent;
@@ -53,25 +60,48 @@ export class StoreClient {
   readonly #apiKey: string;
   readonly #fetch: typeof fetch;
   readonly #buyerIp: StoreClientOptions["buyerIp"];
+  readonly #accessToken: StoreClientOptions["accessToken"];
+  readonly #refreshAccess: StoreClientOptions["refreshAccess"];
 
   constructor(options: StoreClientOptions) {
     this.#base = `${options.baseUrl.replace(/\/+$/, "")}/api/v1/store`;
     this.#apiKey = options.apiKey;
     this.#fetch = options.fetch ?? fetch;
     this.#buyerIp = options.buyerIp;
+    this.#accessToken = options.accessToken;
+    this.#refreshAccess = options.refreshAccess;
   }
 
   async request<R>(method: Method, path: string, call: Call = {}): Promise<R> {
+    // The kernel ignores Idempotency-Key here, and a repeated refresh would revoke the session.
+    const auth = path.startsWith("/auth/");
+    const bearer = !auth && (call.customer || call.token) ? await this.#accessToken?.() : undefined;
+    const idempotencyKey = method === "GET" ? undefined : (call.idempotencyKey ?? crypto.randomUUID());
+    const send = (access?: string) => this.#send<R>(method, path, { ...call, idempotencyKey }, auth, access);
+    try {
+      return await send(bearer);
+    } catch (error) {
+      if (!bearer || !(error instanceof StoreApiError) || error.status !== 401 || error.code !== "invalid_token") throw error;
+      const fresh = await this.#refreshAccess?.(bearer);
+      if (fresh) return send(fresh);
+      // A cart token still authorizes the purchase after the session ended.
+      if (!call.customer) return send();
+      throw error;
+    }
+  }
+
+  async #send<R>(method: Method, path: string, call: Call, auth: boolean, bearer?: string): Promise<R> {
     const read = method === "GET";
     const url = new URL(this.#base + path);
     for (const [key, value] of Object.entries(call.query ?? {})) {
       if (value) url.searchParams.set(key, value);
     }
     const headers: Record<string, string> = { accept: "application/json", "x-ecom-api-key": this.#apiKey };
-    const buyerIp = await this.#buyerIp?.();
+    const buyerIp = call.buyerIp ?? (await this.#buyerIp?.());
     if (buyerIp) headers["x-ecom-buyer-ip"] = buyerIp;
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
     if (call.token) headers["x-ecom-cart-token"] = call.token;
-    if (!read) headers["idempotency-key"] = call.idempotencyKey ?? crypto.randomUUID();
+    if (call.idempotencyKey) headers["idempotency-key"] = call.idempotencyKey;
     if (call.body !== undefined) headers["content-type"] = "application/json";
     const body = call.body === undefined ? undefined : JSON.stringify(call.body);
 
@@ -89,10 +119,11 @@ export class StoreClient {
         });
       } catch (error) {
         const timedOut = error instanceof DOMException && error.name === "TimeoutError";
-        if (attempt === 0 && !timedOut) continue;
+        if (attempt === 0 && !timedOut && !auth) continue;
         throw new StoreApiError(503, "network_error", "Store API is unreachable");
       }
-      if (attempt === 0 && (response.status === 502 || response.status === 503)) continue;
+      if (attempt === 0 && !auth && (response.status === 502 || response.status === 503)) continue;
+      if (response.status === 204) return undefined as R;
       const data = await response.json().catch(() => undefined);
       if (!response.ok) {
         const err = data?.error ?? {};
@@ -144,7 +175,13 @@ export class StoreClient {
 
   getCart = (auth: CartAuth) => this.#cart<T.Cart>("GET", auth);
 
-  updateCart = (auth: CartAuth, patch: T.CartUpdate) => this.#cart<T.Cart>("PATCH", auth, "", patch);
+  updateCart = (auth: CartAuth, patch: T.CartUpdate) =>
+    patch.shipping_address_id
+      ? this.request<T.Cart>("PATCH", `/carts/${seg(auth.id)}`, { body: patch, token: auth.token, idempotencyKey: auth.idempotencyKey, customer: true })
+      : this.#cart<T.Cart>("PATCH", auth, "", patch);
+
+  associateCart = (auth: CartAuth) =>
+    this.request<T.Cart>("POST", `/carts/${seg(auth.id)}/associate`, { body: {}, token: auth.token, idempotencyKey: auth.idempotencyKey, customer: true });
 
   selectDeliveryRate = (auth: CartAuth, fulfillmentId: string, rateId: string) =>
     this.#cart<T.Cart>("PATCH", auth, `/fulfillments/${seg(fulfillmentId)}`, { selected_delivery_rate_id: rateId });
@@ -188,4 +225,38 @@ export class StoreClient {
 
   cancelOrder = (id: string, token: string, idempotencyKey?: string) =>
     this.request<T.Order>("POST", `/orders/${seg(id)}/cancel`, { body: {}, token, idempotencyKey });
+
+  register = (body: T.RegisterRequest) => this.request<T.Session>("POST", "/auth/register", { body });
+
+  login = (email: string, password: string) => this.request<T.Session>("POST", "/auth/login", { body: { email, password } });
+
+  refreshSession = (refreshToken: string, buyerIp?: string) =>
+    this.request<T.Session>("POST", "/auth/refresh", { body: { refresh_token: refreshToken }, buyerIp });
+
+  logout = (refreshToken: string) => this.request<void>("POST", "/auth/logout", { body: { refresh_token: refreshToken } });
+
+  requestPasswordReset = (email: string) => this.request<{ message: string }>("POST", "/auth/password_resets", { body: { email } });
+
+  completePasswordReset = (token: string, password: string) =>
+    this.request<T.Session>("POST", "/auth/password_resets/complete", { body: { token, password } });
+
+  #me<R>(method: Method, suffix = "", call: Call = {}) {
+    return this.request<R>(method, `/customers/me${suffix}`, { ...call, customer: true });
+  }
+
+  getCustomer = () => this.#me<T.Customer>("GET");
+
+  listAddresses = () => this.#me<T.List<T.SavedAddress>>("GET", "/addresses");
+
+  createAddress = (body: T.SavedAddressInput, idempotencyKey?: string) =>
+    this.#me<T.SavedAddress>("POST", "/addresses", { body, idempotencyKey });
+
+  updateAddress = (id: string, body: T.SavedAddressInput) => this.#me<T.SavedAddress>("PATCH", `/addresses/${seg(id)}`, { body });
+
+  deleteAddress = (id: string) => this.#me<void>("DELETE", `/addresses/${seg(id)}`);
+
+  listOrders = (q: { cursor?: string; limit?: number } = {}) =>
+    this.#me<T.List<T.OrderSummary>>("GET", "/orders", { query: { cursor: q.cursor, limit: q.limit?.toString() } });
+
+  getCustomerOrder = (id: string) => this.#me<T.Order>("GET", `/orders/${seg(id)}`);
 }

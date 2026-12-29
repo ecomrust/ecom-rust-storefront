@@ -1,6 +1,7 @@
 import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
+import type { Session } from "@ecom/sdk/types";
 import { getConfig } from "@/lib/config";
 
 export interface CartCookie {
@@ -72,3 +73,54 @@ export async function recordPlaced(placed: PlacedCookie) {
   await write("ecom_placed", [placed, ...others].slice(0, 5), 7 * DAY);
   await clearCart();
 }
+
+export interface AccessCookie {
+  token: string;
+  /** Unix seconds. */
+  expires: number;
+}
+
+export interface CookieWrite {
+  name: string;
+  value: string;
+  httpOnly: true;
+  secure: boolean;
+  sameSite: "lax";
+  path: "/";
+  maxAge: number;
+}
+
+const cookie = (base: string, value: unknown, maxAge: number): CookieWrite => ({
+  name: name(base),
+  value: sign(value, getConfig().cookieSecret),
+  httpOnly: true,
+  secure: secure(),
+  sameSite: "lax",
+  path: "/",
+  maxAge,
+});
+
+/** Reads a signed cookie from any cookie jar, including the proxy's request. */
+export function cookieIn<T>(jar: { get(name: string): { value: string } | undefined }, base: string): T | undefined {
+  return verify<T>(jar.get(name(base))?.value, getConfig().cookieSecret) ?? undefined;
+}
+
+export const ACCESS = "ecom_access";
+export const REFRESH = "ecom_refresh";
+
+export const sessionCookies = (session: Session): CookieWrite[] => [
+  cookie(ACCESS, { token: session.access_token, expires: Math.floor(Date.now() / 1000) + session.expires_in }, session.expires_in),
+  cookie(REFRESH, session.refresh_token, 14 * DAY),
+];
+
+/** Ends the session and drops the purchases this browser held for it. */
+export const clearedSession = (): CookieWrite[] =>
+  [ACCESS, REFRESH, "ecom_cart", "ecom_payment", "ecom_placed"].map((base) => cookie(base, null, 0));
+
+export async function writeCookies(writes: CookieWrite[]) {
+  const jar = await cookies();
+  for (const write of writes) jar.set(write);
+}
+
+export const readAccess = async () => (await read<AccessCookie>(ACCESS)) ?? undefined;
+export const readRefresh = async () => (await read<string>(REFRESH)) ?? undefined;

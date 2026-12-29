@@ -195,6 +195,8 @@ export interface CreatedCart extends Cart {
 export interface CartUpdate {
   email?: string;
   shipping_address?: Address;
+  /** A saved address of the signed-in customer who owns the cart. */
+  shipping_address_id?: string;
   delivery_method_id?: string;
 }
 
@@ -247,6 +249,81 @@ export interface Order extends Totals {
   created_at: string;
   items: Line[];
   payments: Payment[];
+  shipping_address?: (Address & { id: string }) | null;
+  fulfillments?: OrderFulfillment[];
+}
+
+export interface Delivery {
+  id: string;
+  tracking_number: string;
+  carrier: string | null;
+  status: string;
+  delivered_at: string | null;
+  tracking_url?: string | null;
+}
+
+export interface OrderFulfillment {
+  id: string;
+  number: string;
+  status: string;
+  fulfillment_type: FulfillmentType;
+  currency: string;
+  cost: Decimal;
+  total: Decimal;
+  delivery_method_name: string | null;
+  tracking_number: string | null;
+  carrier: string | null;
+  items: { id: string; line_item_id: string; variant_id: string; name: string; quantity: number; status: string }[];
+  deliveries: Delivery[];
+  fulfilled_at: string | null;
+  delivered_at: string | null;
+  canceled_at: string | null;
+}
+
+export type OrderSummary = Pick<
+  Order,
+  "id" | "number" | "status" | "payment_status" | "fulfillment_status" | "cart_id" | "email" | "currency" | "item_total" |
+  "delivery_total" | "discount_total" | "additional_tax_total" | "total" | "total_quantity" | "completed_at" | "canceled_at" | "created_at"
+>;
+
+export interface Session {
+  access_token: string;
+  customer_id: string;
+  /** Seconds until the access token expires. */
+  expires_in: number;
+  refresh_token: string;
+}
+
+export interface RegisterRequest {
+  email: string;
+  password: string;
+  first_name?: string;
+  last_name?: string;
+}
+
+export interface Customer {
+  id: string;
+  email: string;
+  first_name: string | null;
+  last_name: string | null;
+  full_name: string | null;
+  phone: string | null;
+  default_billing_address_id: string | null;
+  default_shipping_address_id: string | null;
+}
+
+export interface SavedAddressInput extends Address {
+  label?: string | null;
+  is_default_billing?: boolean;
+  is_default_shipping?: boolean;
+}
+
+export interface SavedAddress extends SavedAddressInput {
+  id: string;
+  is_default_billing: boolean;
+  is_default_shipping: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Completed {

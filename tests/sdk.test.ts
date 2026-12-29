@@ -111,6 +111,65 @@ describe("StoreClient", () => {
     expect(error).toMatchObject({ status: 422, code: "checkout_incomplete", details: { requirements: [] } });
   });
 
+  it("sends the customer's access token on purchase and account calls only", async () => {
+    const calls: { url: URL; init: RequestInit }[] = [];
+    const client = new StoreClient({
+      baseUrl: "http://kernel.test",
+      apiKey: "pk_test",
+      accessToken: async () => "access",
+      fetch: (async (url: URL, init: RequestInit) => (calls.push({ url, init }), Response.json({}))) as typeof fetch,
+    });
+    await client.getStore();
+    await client.login("a@b.co", "password");
+    await client.getCart({ id: "c", token: "t" });
+    await client.getCustomer();
+    await client.associateCart({ id: "c", token: "t" });
+    expect(calls.map((c) => header(c.init, "authorization"))).toEqual([undefined, undefined, "Bearer access", "Bearer access", "Bearer access"]);
+    expect(header(calls[4].init, "x-ecom-cart-token")).toBe("t");
+  });
+
+  it("retries a rejected access token once with a fresh one", async () => {
+    const seen: (string | undefined)[] = [];
+    const client = (fresh?: string) => new StoreClient({
+      baseUrl: "http://kernel.test",
+      apiKey: "pk_test",
+      accessToken: async () => "old",
+      refreshAccess: async () => fresh,
+      fetch: (async (_url: URL, init: RequestInit) => {
+        const sent = header(init, "authorization");
+        seen.push(sent);
+        return sent === "Bearer old" ? Response.json({ error: { code: "invalid_token" } }, { status: 401 }) : Response.json({});
+      }) as typeof fetch,
+    });
+    await client("new").getCustomer();
+    await client().getCart({ id: "c", token: "t" });
+    await expect(client().getCustomer()).rejects.toMatchObject({ code: "invalid_token" });
+    expect(seen).toEqual(["Bearer old", "Bearer new", "Bearer old", undefined, "Bearer old"]);
+  });
+
+  it("accepts an empty 204 response", async () => {
+    const { client } = recorder(() => new Response(null, { status: 204 }));
+    await expect(client.logout("rt_1")).resolves.toBeUndefined();
+    await expect(client.deleteAddress("a")).resolves.toBeUndefined();
+  });
+
+  it("never retries auth calls", async () => {
+    const down = recorder(() => Response.json({ error: { code: "unavailable" } }, { status: 503 }));
+    await expect(down.client.refreshSession("rt_1")).rejects.toMatchObject({ status: 503 });
+    expect(down.calls).toHaveLength(1);
+    const lost = recorder(() => { throw new TypeError("fetch failed"); });
+    await expect(lost.client.login("a@b.co", "x")).rejects.toMatchObject({ code: "network_error" });
+    expect(lost.calls).toHaveLength(1);
+    await expect(down.client.getStore()).rejects.toMatchObject({ status: 503 });
+    expect(down.calls).toHaveLength(3);
+  });
+
+  it("pages through the customer's orders", async () => {
+    const { client, calls } = recorder();
+    await client.listOrders({ cursor: "o1", limit: 20 });
+    expect(calls[0].url.search).toBe("?cursor=o1&limit=20");
+  });
+
   it("uses only routes declared by the Store OpenAPI document", async () => {
     const { client, calls } = recorder();
     const auth = { id: ":id", token: "t" };
@@ -138,6 +197,20 @@ describe("StoreClient", () => {
       client.completeCart(auth, "1.00"),
       client.getOrder(":id", "t"),
       client.cancelOrder(":id", "t"),
+      client.associateCart(auth),
+      client.register({ email: "a@b.co", password: "x" }),
+      client.login("a@b.co", "x"),
+      client.refreshSession("r"),
+      client.logout("r"),
+      client.requestPasswordReset("a@b.co"),
+      client.completePasswordReset("t", "x"),
+      client.getCustomer(),
+      client.listAddresses(),
+      client.createAddress({ city: "C", country_code: "US" }),
+      client.updateAddress(":id", { city: "C", country_code: "US" }),
+      client.deleteAddress(":id"),
+      client.listOrders(),
+      client.getCustomerOrder(":id"),
     ]);
     const paths = openapi.paths as Record<string, Record<string, unknown>>;
     for (const { url, init } of calls) {

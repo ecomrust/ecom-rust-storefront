@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { unstable_rethrow } from "next/navigation";
 import { StoreClient } from "@ecom/sdk";
 import { getConfig } from "@/lib/config";
+import { currentAccess, renewedAccess } from "./session";
 
 let client: StoreClient | undefined;
 
@@ -27,5 +28,11 @@ async function buyerIp(hops: number) {
 
 export function storeClient(): StoreClient {
   const { apiUrl, apiKey, trustedProxyHops } = getConfig();
-  return (client ??= new StoreClient({ baseUrl: apiUrl, apiKey, buyerIp: () => buyerIp(trustedProxyHops) }));
+  return (client ??= new StoreClient({
+    baseUrl: apiUrl,
+    apiKey,
+    buyerIp: () => buyerIp(trustedProxyHops),
+    accessToken: () => currentAccess(storeClient),
+    refreshAccess: (rejected) => renewedAccess(storeClient, rejected),
+  }));
 }

@@ -191,7 +191,7 @@ function cartJson(c, token = null) {
     totals_stale: Boolean(c.totals_stale),
     delivery_method_id: c.delivery_method_id,
     shipping_address: c.shipping_address,
-    customer_id: null,
+    customer_id: c.customer_id ?? null,
     current_step: "address",
     completed_steps: [],
     completed_at: c.completed_at,
@@ -228,7 +228,11 @@ function afterCode(c) {
   return failure ? fail(422, failure) : cartJson(c);
 }
 
-const orderJson = ({ token: _token, ...order }) => order;
+const orderJson = ({ token: _token, customer_id: _customer, ...order }) => order;
+const orderSummary = (order) => {
+  const { id, number, status, payment_status, fulfillment_status, cart_id, email, currency, item_total, delivery_total, discount_total, additional_tax_total, total, total_quantity, completed_at, canceled_at, created_at } = order;
+  return { id, number, status, payment_status, fulfillment_status, cart_id, email, currency, item_total, delivery_total, discount_total, additional_tax_total, total, total_quantity, completed_at, canceled_at, created_at };
+};
 
 function complete(c, expected) {
   if (c.order_id && orders.has(c.order_id)) return { kind: "order", order: orderJson(orders.get(c.order_id)) };
@@ -254,6 +258,7 @@ function complete(c, expected) {
   const body = cartJson(c);
   const order = {
     token: c.token,
+    customer_id: c.customer_id ?? null,
     id: randomUUID(),
     number: `R${1000 + orders.size}`,
     status: "placed",
@@ -270,6 +275,13 @@ function complete(c, expected) {
     created_at: now(),
     items: body.items,
     payments: c.payments.map((p) => ({ ...p, status: p.status === "completed" ? "completed" : "pending" })),
+    shipping_address: c.shipping_address,
+    fulfillments: [{
+      id: c.fulfillmentId, number: `F${1000 + orders.size}`, status: "unfulfilled", fulfillment_type: "shipping", currency: "USD",
+      cost: body.delivery_total, total: body.delivery_total, delivery_method_name: chosen(c)?.method.name ?? null,
+      tracking_number: null, carrier: null, deliveries: [], fulfilled_at: null, delivered_at: null, canceled_at: null,
+      items: body.items.map((l) => ({ id: randomUUID(), line_item_id: l.id, variant_id: l.variant_id, name: l.name, quantity: l.quantity, status: "on_hand" })),
+    }],
   };
   for (const l of c.items) findVariant(l.variant_id).v.stock -= l.quantity;
   orders.set(order.id, order);
@@ -297,7 +309,139 @@ function settle(s) {
   else if (s.provider === "expired") s.status = "canceled";
 }
 
+const customers = new Map();
+const logins = new Map();
+const refreshTokens = new Map();
+const resets = new Map();
+const addressFields = ["label", "first_name", "last_name", "company", "address1", "address2", "city", "postal_code", "country_code", "state_code", "state_name", "phone"];
+const checkPassword = (password) => {
+  const length = [...String(password ?? "")].length;
+  if (length < 10 || length > 128) fail(422, "validation_error", {}, { password: ["password must be 10 to 128 characters"] });
+};
+function issue(login) {
+  login.access = randomUUID();
+  login.refresh = `rt_${randomUUID()}`;
+  refreshTokens.set(login.refresh, { login, used: false });
+  return { access_token: login.access, customer_id: login.customer.id, expires_in: 900, refresh_token: login.refresh };
+}
+function signIn(customer) {
+  const login = { id: randomUUID(), customer, revoked: false };
+  logins.set(login.id, login);
+  return issue(login);
+}
+const byEmail = (email) => [...customers.values()].find((c) => c.email === String(email ?? "").trim().toLowerCase());
+const me = (customer) => {
+  if (!customer) fail(401, "authentication_required");
+  if (customer.down) fail(503, "network_error");
+  return customer;
+};
+const profile = (c) => ({
+  id: c.id, email: c.email, first_name: c.first_name, last_name: c.last_name,
+  full_name: [c.first_name, c.last_name].filter(Boolean).join(" ") || null, phone: null,
+  default_billing_address_id: c.billing, default_shipping_address_id: c.shipping,
+});
+const addressJson = (c, a) => ({ ...a, is_default_billing: c.billing === a.id, is_default_shipping: c.shipping === a.id });
+const savedAddress = (c, id) => c.addresses.find((a) => a.id === id) ?? fail(404, "not_found");
+function saveAddress(c, current, body) {
+  const next = { ...Object.fromEntries(addressFields.map((f) => [f, null])), ...current };
+  for (const field of addressFields) if (body[field] !== undefined) next[field] = body[field]?.trim() || null;
+  next.country_code = next.country_code?.toUpperCase();
+  for (const field of ["first_name", "last_name", "address1", "city"]) if (!next[field]) fail(422, "validation_error", {}, { [field]: ["is required"] });
+  if (next.country_code?.length !== 2) fail(422, "validation_error", {}, { country_code: ["must be a two-letter country code"] });
+  if (next.label && c.addresses.some((a) => a.id !== next.id && a.label?.toLowerCase() === next.label.toLowerCase())) fail(422, "label_taken");
+  const first = !c.addresses.length;
+  Object.assign(next, { id: next.id ?? randomUUID(), created_at: next.created_at ?? now(), updated_at: now() });
+  c.addresses = current ? c.addresses.map((a) => (a.id === next.id ? next : a)) : [next, ...c.addresses];
+  for (const [slot, flag] of [["billing", body.is_default_billing], ["shipping", body.is_default_shipping]]) {
+    if (first || flag) c[slot] = next.id;
+    else if (flag === false && c[slot] === next.id) c[slot] = null;
+  }
+  return addressJson(c, next);
+}
+const cartAddress = (a) => ({ id: randomUUID(), first_name: a.first_name, last_name: a.last_name, address1: a.address1, address2: a.address2, city: a.city, state_code: a.state_code, postal_code: a.postal_code, country_code: a.country_code });
+
 const routes = [
+  ["POST", /^auth\/register$/, ({ body }) => {
+    checkPassword(body.password);
+    const email = String(body.email ?? "").trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+$/.test(email)) fail(422, "validation_error", {}, { email: ["email is invalid"] });
+    if (byEmail(email)) fail(422, "validation_error", {}, { email: ["email is already used"] });
+    const c = { id: randomUUID(), email, password: body.password, first_name: body.first_name || null, last_name: body.last_name || null, addresses: [], billing: null, shipping: null };
+    customers.set(c.id, c);
+    return [201, signIn(c)];
+  }],
+  ["POST", /^auth\/login$/, ({ body }) => {
+    const c = byEmail(body.email);
+    if (!c || c.password !== body.password) fail(401, "invalid_credentials");
+    return signIn(c);
+  }],
+  ["POST", /^auth\/refresh$/, ({ body }) => {
+    const entry = refreshTokens.get(body.refresh_token);
+    if (!entry || entry.login.revoked) fail(401, "invalid_refresh_token");
+    if (entry.used) {
+      entry.login.revoked = true;
+      fail(401, "invalid_refresh_token");
+    }
+    entry.used = true;
+    return issue(entry.login);
+  }],
+  ["POST", /^auth\/logout$/, ({ body }) => {
+    const entry = refreshTokens.get(body.refresh_token);
+    if (entry) entry.login.revoked = true;
+    return [204, null];
+  }],
+  ["POST", /^auth\/password_resets$/, ({ body }) => {
+    const c = byEmail(body.email);
+    if (c) resets.set(c.email, randomUUID());
+    return [202, { message: "If the account exists, a reset email was sent" }];
+  }],
+  ["POST", /^auth\/password_resets\/complete$/, ({ body }) => {
+    checkPassword(body.password);
+    const email = [...resets].find(([, token]) => token === body.token)?.[0] ?? fail(422, "invalid_reset_token");
+    resets.delete(email);
+    const c = byEmail(email);
+    c.password = body.password;
+    for (const login of logins.values()) if (login.customer === c) login.revoked = true;
+    return signIn(c);
+  }],
+  ["GET", /^customers\/me$/, ({ customer }) => profile(me(customer))],
+  ["GET", /^customers\/me\/addresses$/, ({ customer }) => {
+    const c = me(customer);
+    if (c.addressesDown) fail(503, "network_error");
+    return list(c.addresses.map((a) => addressJson(c, a)));
+  }],
+  ["POST", /^customers\/me\/addresses$/, ({ customer, body }) => [201, saveAddress(me(customer), undefined, body)]],
+  ["PATCH", /^customers\/me\/addresses\/([^/]+)$/, ({ customer, params: [id], body }) => saveAddress(me(customer), savedAddress(customer, id), body)],
+  ["DELETE", /^customers\/me\/addresses\/([^/]+)$/, ({ customer, params: [id] }) => {
+    const c = me(customer);
+    savedAddress(c, id);
+    c.addresses = c.addresses.filter((a) => a.id !== id);
+    for (const slot of ["billing", "shipping"]) if (c[slot] === id) c[slot] = c.addresses[0]?.id ?? null;
+    return [204, null];
+  }],
+  ["GET", /^customers\/me\/orders$/, ({ customer, query }) => {
+    const c = me(customer);
+    const all = [...orders.values()].filter((o) => o.customer_id === c.id).reverse();
+    const cursor = query.get("cursor");
+    const limit = Number(query.get("limit") || 20);
+    const start = cursor ? all.findIndex((o) => o.id === cursor) + 1 : 0;
+    const page = all.slice(start, start + limit);
+    const more = start + limit < all.length;
+    return { data: page.map(orderSummary), meta: { next_cursor: more ? page.at(-1).id : null, has_more: more } };
+  }],
+  ["GET", /^customers\/me\/orders\/([^/]+)$/, ({ customer, params: [id] }) => {
+    const order = orders.get(id);
+    if (!order || order.customer_id !== me(customer).id) fail(404, "not_found");
+    return orderJson(order);
+  }],
+  ["POST", /^carts\/([^/]+)\/associate$/, ({ customer, params: [id], token }) => {
+    const c = editable(cartFor(id, token));
+    const owner = me(customer);
+    if (c.customer_id && c.customer_id !== owner.id) fail(409, "cart_already_assigned");
+    c.customer_id = owner.id;
+    c.email ??= owner.email;
+    return cartJson(c);
+  }],
   ["GET", /^store$/, () => ({ id: delivery.id, name: "Fake Goods", default_currency: "USD", default_locale: "en", default_country_code: "US", tax_inclusive: settings.tax_inclusive, server_side_key: true })],
   ["GET", /^delivery_methods$/, ({ query }) => {
     const kind = query.get("filter[fulfillment_type][eq]");
@@ -328,8 +472,13 @@ const routes = [
     return [201, cartJson(c, c.token)];
   }],
   ["GET", /^carts\/([^/]+)$/, ({ params: [id], token }) => cartJson(cartFor(id, token))],
-  ["PATCH", /^carts\/([^/]+)$/, ({ params: [id], token, body }) => {
+  ["PATCH", /^carts\/([^/]+)$/, ({ params: [id], token, body, customer }) => {
     const c = editable(cartFor(id, token));
+    if (body.shipping_address_id) {
+      if (body.shipping_address) fail(422, "validation_error");
+      if (c.customer_id !== me(customer).id) fail(404, "not_found");
+      body.shipping_address = cartAddress(savedAddress(customer, body.shipping_address_id));
+    }
     if (body.email === "taken@example.com") fail(422, "validation_error", {}, { email: ["Email is already in use"] });
     if (body.email) c.email = body.email.toLowerCase();
     if (body.shipping_address) {
@@ -454,6 +603,24 @@ function control(body) {
   if (body.settings) Object.assign(settings, body.settings);
   if (body.session) for (const s of sessions.values()) if (s.cart_id === body.cart && ["pending", "processing"].includes(s.status)) s.provider = body.session;
   if (body.requote) for (const key of Object.keys(cart.rateIds)) cart.rateIds[key] = randomUUID();
+  const customer = body.customer && byEmail(body.customer);
+  if (body.resetToken) return { token: resets.get(body.resetToken) ?? null };
+  if (body.customerDown !== undefined) customer.down = body.customerDown;
+  if (body.addressesDown !== undefined) customer.addressesDown = body.addressesDown;
+  if (body.revoke) for (const login of logins.values()) if (login.customer === customer) login.revoked = true;
+  if (body.track) {
+    const order = orders.get(body.track);
+    const delivery = { id: randomUUID(), tracking_number: "1Z999", carrier: "UPS", status: "in_transit", delivered_at: null };
+    Object.assign(order.fulfillments[0], { status: "fulfilled", tracking_number: delivery.tracking_number, carrier: delivery.carrier, deliveries: [delivery], fulfilled_at: now() });
+    order.fulfillment_status = "fulfilled";
+  }
+  if (body.cloneOrders) {
+    const order = orders.get(body.cloneOrders);
+    for (let i = 0; i < 21; i++) {
+      const copy = { ...order, id: randomUUID(), number: `R${1000 + orders.size}` };
+      orders.set(copy.id, copy);
+    }
+  }
   return { ok: true };
 }
 
@@ -475,6 +642,7 @@ function hostedPage(res, s, action) {
 
 createServer(async (req, res) => {
   const send = (status, body) => {
+    if (status === 204) return res.writeHead(204).end();
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   };
@@ -504,7 +672,12 @@ createServer(async (req, res) => {
   const token = req.headers["x-ecom-cart-token"];
   const key = req.headers["idempotency-key"];
   if (req.method !== "GET" && !key) return send(400, { error: { code: "invalid_idempotency_key", message: "", details: {}, fields: {} } });
-  const slot = key && `${token ?? apiKey}:${key}`;
+  const auth = path.startsWith("auth/");
+  const bearer = req.headers.authorization?.replace(/^Bearer /, "");
+  const login = bearer && [...logins.values()].find((l) => l.access === bearer && !l.revoked);
+  if (bearer && !login && !["auth/refresh", "auth/logout"].includes(path)) return send(401, { error: { code: "invalid_token", message: "", details: {}, fields: {} } });
+  const customer = login?.customer;
+  const slot = !auth && key && `${customer?.id ?? token ?? apiKey}:${key}`;
   const print = `${req.method} ${url.pathname} ${raw}`;
   const seen = slot && replays.get(slot);
   if (seen) {
@@ -516,7 +689,7 @@ createServer(async (req, res) => {
   let payload;
   try {
     const route = routes.find(([method, pattern]) => method === req.method && pattern.test(path)) ?? fail(404, "not_found");
-    const out = route[2]({ params: path.match(route[1]).slice(1), query: url.searchParams, body, token });
+    const out = route[2]({ params: path.match(route[1]).slice(1), query: url.searchParams, body, token, customer });
     [status, payload] = Array.isArray(out) ? out : [200, out];
   } catch (error) {
     if (!(error instanceof Failure)) console.error(error);
