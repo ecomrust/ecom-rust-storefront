@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyCode, expectTotalsAddUp, addFirstProduct, apiKey, apiUrl, cartToken, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, openPayment, paymentFixture, shop, storeApi, test } from "./support";
+import { applyCode, expectTotalsAddUp, addFirstProduct, apiKey, apiUrl, cartToken, choosePayLater, deliveryFixture, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, openPayment, paymentFixture, shop, storeApi, test } from "./support";
 
 test("browses the catalog and shows the empty search state", async ({ page }, info) => {
   const store = await storeApi("/store");
@@ -158,6 +158,7 @@ test("charges the delivery rate the shopper chooses", async ({ page }) => {
 
   await page.reload();
   await expect(express).toBeChecked();
+  await choosePayLater(page);
   await page.getByRole("button", { name: "Place order" }).click();
   await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
   await expect(page.getByText("$9.50")).toBeVisible();
