@@ -1,0 +1,47 @@
+import "server-only";
+import { randomBytes } from "node:crypto";
+import { z } from "zod";
+
+const origin = z.url({ protocol: /^https?$/ }).transform((value) => new URL(value).origin);
+
+const schema = z.object({
+  ECOM_API_URL: origin,
+  ECOM_PUBLISHABLE_KEY: z.string().min(1),
+  ECOM_COOKIE_SECRET: z.string().min(32).optional(),
+  ECOM_IMAGES_URL: origin.optional(),
+});
+
+export interface Config {
+  apiUrl: string;
+  apiKey: string;
+  cookieSecret: string;
+  imagesUrl: string;
+}
+
+let cached: Config | undefined;
+
+export function parseConfig(env: Record<string, string | undefined>): Config {
+  const values = Object.fromEntries(Object.entries(env).filter(([, value]) => value !== ""));
+  const parsed = schema.safeParse(values);
+  if (!parsed.success) {
+    const names = [...new Set(parsed.error.issues.map((issue) => issue.path.join(".")))];
+    throw new Error(`Invalid or missing storefront configuration: ${names.join(", ")}`);
+  }
+  const config = parsed.data;
+  let cookieSecret = config.ECOM_COOKIE_SECRET;
+  if (!cookieSecret) {
+    if (env.NODE_ENV === "production") throw new Error("Invalid or missing storefront configuration: ECOM_COOKIE_SECRET");
+    const scope = globalThis as { ecomCookieSecret?: string };
+    cookieSecret = scope.ecomCookieSecret ??= randomBytes(32).toString("hex");
+  }
+  return {
+    apiUrl: config.ECOM_API_URL,
+    apiKey: config.ECOM_PUBLISHABLE_KEY,
+    cookieSecret,
+    imagesUrl: config.ECOM_IMAGES_URL ?? config.ECOM_API_URL,
+  };
+}
+
+export function getConfig(): Config {
+  return (cached ??= parseConfig(process.env));
+}

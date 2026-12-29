@@ -1,0 +1,91 @@
+import { describe, expect, it } from "vitest";
+import type { Cart, Payment, ProductDetail } from "@ecom/sdk/types";
+import { errorCopy, messagesFor } from "@/i18n";
+import { sign, verify } from "@/lib/api/cookies";
+import { addressErrors, type AddressForm } from "@/lib/checkout/input";
+import { openRequirements, paymentState, sectionFor } from "@/lib/checkout/requirements";
+import { parseConfig } from "@/lib/config";
+import { toClientCart } from "@/lib/data/cart";
+import { parseListingParams, listingQuery } from "@/lib/utils/listing";
+import { formatMoney, toMinor } from "@/lib/utils/money";
+import { initialVariant, purchasable, variantWith } from "@/lib/utils/variants";
+
+describe("money", () => {
+  it("formats decimal strings without floating point loss", () => {
+    expect(formatMoney("25.00", "USD")).toBe("$25.00");
+    expect(formatMoney("9007199254740993.10", "USD")).toBe("$9,007,199,254,740,993.10");
+    expect(toMinor("0.1") + toMinor("0.2")).toBe(toMinor("0.3"));
+    expect(() => toMinor("1e3")).toThrow();
+  });
+});
+
+describe("listing", () => {
+  it("maps q to a search and drops a malformed cursor", () => {
+    const params = parseListingParams({ q: "  shirt ", cursor: "nope" });
+    expect(listingQuery(params, "c1")).toEqual({ search: "shirt", categoryId: "c1", cursor: undefined });
+  });
+});
+
+describe("cookies and config", () => {
+  const secret = "s".repeat(32);
+  it("rejects tampered cookies", () => {
+    const raw = sign({ id: "c", token: "t" }, secret);
+    expect(verify(raw, secret)).toEqual({ id: "c", token: "t" });
+    const forged = `${Buffer.from('{"id":"x"}').toString("base64url")}.${raw.split(".")[1]}`;
+    expect(verify(forged, secret)).toBeUndefined();
+  });
+
+  it("names missing variables and requires a production cookie secret", () => {
+    expect(() => parseConfig({})).toThrow(/ECOM_API_URL, ECOM_PUBLISHABLE_KEY/);
+    expect(() => parseConfig({ ECOM_API_URL: "http://k", ECOM_PUBLISHABLE_KEY: "pk", NODE_ENV: "production" })).toThrow(/ECOM_COOKIE_SECRET/);
+  });
+
+  it("never sends the cart token to the client", () => {
+    expect(toClientCart({ id: "c", token: "t" } as unknown as Cart)).toEqual({ id: "c" });
+  });
+});
+
+describe("checkout", () => {
+  const t = messagesFor("en");
+  it("maps requirements and error codes", () => {
+    const cart = { requirements: [{ code: "payment_required", step: "payment" }, { code: "email_required", step: "address" }] } as Cart;
+    expect(openRequirements(cart).map(sectionFor)).toEqual(["contact"]);
+    expect(sectionFor({ code: "ship_address_required", step: "address" })).toBe("address");
+    expect(sectionFor({ code: "delivery_method_required", step: "delivery" })).toBe("delivery");
+    expect(sectionFor({ code: "out_of_stock", step: "cart" })).toBe("cart");
+    expect(errorCopy(t, "out_of_stock")).toMatch(/^This quantity is no longer available/);
+    expect(errorCopy(t, "checkout_incomplete")).toMatch(/^Checkout is incomplete/);
+    expect(errorCopy(t, "provider_outcome_unknown")).toMatch(/^Payment outcome is unknown/);
+    expect(errorCopy(t, "something_new")).toBe(t.errors.action);
+  });
+
+  it("detects unknown and processing payments", () => {
+    expect(paymentState([{ status: "processing", outcome_unknown: true } as Payment])).toBe("unknown");
+    expect(paymentState([{ status: "processing", outcome_unknown: false } as Payment])).toBe("processing");
+    expect(paymentState([{ status: "pending", outcome_unknown: false } as Payment])).toBeUndefined();
+  });
+
+  it("validates addresses", () => {
+    const address: AddressForm = { first_name: "A", last_name: "B", address1: "1", address2: "", city: "C", state_code: "", postal_code: "1", country_code: "US" };
+    expect(addressErrors(address)).toEqual({});
+    expect(addressErrors({ ...address, city: " ", country_code: "U" })).toEqual({ city: "required", country_code: "country" });
+  });
+});
+
+describe("variants", () => {
+  const size = { id: "s", name: "size", label: "Size", values: [{ id: "a", name: "a", label: "A" }, { id: "b", name: "b", label: "B" }] };
+  const variant = (id: string, value: string, price: string | null) => ({
+    id, sku: null, options_text: "", option_value_ids: [value], in_stock: true, purchasable: Boolean(price),
+    price: price ? { amount: price, currency: "USD" } : null,
+  });
+  const product = { default_variant_id: "1", option_types: [size], variants: [variant("1", "a", "5.00"), variant("2", "b", null)] } as unknown as ProductDetail;
+
+  it("selects variants and blocks unpriced ones", () => {
+    const first = initialVariant(product)!;
+    expect(first.id).toBe("1");
+    const second = variantWith(product, first, size, "b");
+    expect(second?.id).toBe("2");
+    expect(purchasable(first)).toBe(true);
+    expect(purchasable(second)).toBe(false);
+  });
+});
