@@ -2,6 +2,15 @@ import { downloadLink, newCustomer, registerCustomer, choosePayLater, cartToken,
 
 test.skip(live, "needs the contract fake's controls");
 
+test("shows a gift card balance error", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  await control({ customer: email, balancesDown: true });
+  await page.goto(`${shop}/account/gift-cards`);
+  await expect(page.getByText("Could not load your gift cards. Retry to see them.")).toBeVisible();
+  await expectNoOverflow(page);
+});
+
 test("pages through products and shows empty and unavailable states", async ({ page }) => {
   await page.goto(`${shop}/products`);
   await expect(page.getByTestId("product-card")).toHaveCount(24);

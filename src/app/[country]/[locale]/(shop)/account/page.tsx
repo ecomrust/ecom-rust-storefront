@@ -3,11 +3,12 @@ import { redirect } from "next/navigation";
 import { AuthForm } from "@/components/account/auth-form";
 import { AddressText, OrderList } from "@/components/account/orders";
 import { AccountShell } from "@/components/account/shell";
-import { ButtonLink, Card, EmptyState } from "@/components/ui";
+import { ButtonLink, Card, EmptyState, Money } from "@/components/ui";
 import { messagesFor } from "@/i18n";
 import { routeParams, type RegionParams } from "@/i18n/routing";
 import { isDefault, returnPath } from "@/lib/account";
 import { accountRead, getCustomer } from "@/lib/data/account";
+import { formatMoney, fromMinor, toMinor } from "@/lib/utils/money";
 
 export const metadata = { title: "Account", robots: { index: false } };
 
@@ -30,8 +31,12 @@ export default async function Account({ params, searchParams }: {
     );
   }
   if (next && next !== `${base}/account`) redirect(next);
-  const [orders, addresses] = await accountRead(base, `${base}/account`, (api) => Promise.all([api.listOrders({ limit: 1 }), api.listAddresses()]));
+  const [orders, addresses, credits] = await accountRead(base, `${base}/account`, (api) =>
+    Promise.all([api.listOrders({ limit: 1 }), api.listAddresses(), api.listStoreCredits({ limit: 100 })]),
+  );
   const preferred = addresses.data.find((x) => x.is_default_shipping) ?? addresses.data.find(isDefault);
+  const creditByCurrency = new Map<string, bigint>();
+  for (const row of credits.data) creditByCurrency.set(row.currency, (creditByCurrency.get(row.currency) ?? 0n) + toMinor(row.amount_remaining));
   return (
     <AccountShell>
       <h1>{a.title}</h1>
@@ -63,6 +68,17 @@ export default async function Account({ params, searchParams }: {
         {preferred ? <AddressText address={preferred} /> : <p className="text-muted">{t.empty.addresses[1]}</p>}
         <Link href={`${base}/account/addresses`} className="inline-flex min-h-11 w-fit items-center underline">{a.manageAddresses}</Link>
       </Card>
+      {[...creditByCurrency].some(([, amount]) => amount > 0n) && (
+        <Card className="flex flex-col gap-2">
+          <h2>{a.storeCreditBalance}</h2>
+          {[...creditByCurrency].filter(([, amount]) => amount > 0n).map(([currency, amount]) => (
+            <p key={currency}>
+              <Money>{formatMoney(fromMinor(amount), currency, locale)}</Money>
+            </p>
+          ))}
+          <Link href={`${base}/account/gift-cards`} className="inline-flex min-h-11 w-fit items-center underline">{a.giftCards}</Link>
+        </Card>
+      )}
     </AccountShell>
   );
 }

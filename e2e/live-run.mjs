@@ -216,7 +216,16 @@ async function seed(setup_token) {
   if (!key) throw new Error("ecom api-keys create printed no publishable key");
   const store = await api("GET", "/store/store", { "x-ecom-api-key": key });
   if (!store.server_side_key) throw new Error("the storefront key is not server-side");
-  return key;
+  // Each viewport spends its own partial card. GIFTFULL covers both full payments.
+  await admin("POST", "/gift_cards", { amount: "10.00", code: "GIFTD10" });
+  await admin("POST", "/gift_cards", { amount: "10.00", code: "GIFTM10" });
+  await admin("POST", "/gift_cards", { amount: "200.00", code: "GIFTFULL" });
+  const creditEmail = "credit-shopper@example.com";
+  const credit = await api("POST", "/store/auth/register", { "x-ecom-api-key": key }, {
+    email: creditEmail, password: "correct horse battery", first_name: "Ada", last_name: "Credit",
+  });
+  await admin("POST", `/customers/${credit.customer_id}/store_credits`, { amount: "100.00", memo: "Welcome" });
+  return { key, creditEmail };
 }
 
 let code = 1;
@@ -237,7 +246,7 @@ try {
   kernel = spawn(resolve(bin), ["server"], { cwd: dir, env });
   kernel.stdout.on("data", (chunk) => (log += chunk));
   kernel.stderr.on("data", (chunk) => (log += chunk));
-  const key = await seed(await setupToken());
+  const { key, creditEmail } = await seed(await setupToken());
   const args = process.argv.slice(2);
   tests = spawn("npm", ["run", "e2e", ...(args.length ? ["--", ...args] : [])], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
@@ -254,6 +263,7 @@ try {
       ECOM_DEV_PAYMENT_ORIGIN: mockOrigin,
       E2E_PAYMENT_WEBHOOK: webhookUrl,
       E2E_MAIL_DIR: env.ECOM_MAIL__SINK_DIR,
+      E2E_CREDIT_EMAIL: creditEmail,
     },
   });
   code = await new Promise((done) => tests.once("exit", (status) => done(status ?? 1)));

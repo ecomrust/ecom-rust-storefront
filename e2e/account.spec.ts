@@ -251,3 +251,52 @@ test("drops an earlier customer's purchases when another customer signs in", asy
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
   await expect(storeApi("/auth/refresh", { method: "POST", body: { refresh_token: token } })).rejects.toThrow("401");
 });
+
+test("shows empty gift card and store credit balances", async ({ page }) => {
+  await registerCustomer(page, await newCustomer(page));
+  await page.goto(`${shop}/account/gift-cards`);
+  await expect(page.getByRole("heading", { name: "No gift cards on your account" })).toBeVisible();
+  await expect(page.getByText("Enter a gift card code at checkout to use one.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No store credit yet" })).toBeVisible();
+  await expectNoOverflow(page);
+});
+
+test("applies store credit at checkout and shows the remaining balance", async ({ page }) => {
+  const email = live ? process.env.E2E_CREDIT_EMAIL : await newCustomer(page);
+  test.skip(!email, "needs a customer with store credit");
+  if (live) {
+    await newCustomer(page);
+    await page.goto(`${shop}/account`);
+    await signInCustomer(page, email!);
+    await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  } else {
+    await registerCustomer(page, email!);
+    await control({ customer: email, storeCredit: "15.00", giftCard: "OWNED10" });
+  }
+  await page.goto(`${shop}/account`);
+  await expect(page.getByRole("heading", { name: "Store credit" })).toBeVisible();
+  await page.goto(`${shop}/account/gift-cards`);
+  if (!live) await expect(page.getByText("OWNED10")).toBeVisible();
+  await expect(page.getByText(live ? /Remaining: \$/ : "Remaining: $15.00")).toBeVisible();
+  await expectNoOverflow(page);
+
+  await addFirstProduct(page);
+  await openCheckout(page);
+  for (const [label, value] of Object.entries({ "First name": "Grace", "Last name": "Hopper", Address: "1 Main Street", City: "Denver", "Postal code": "80202" })) {
+    await page.getByLabel(label, { exact: true }).fill(value);
+  }
+  await deliverySection(page).getByRole("radio").first().check();
+  await page.getByLabel("Use store credit").click();
+  await expect(page.getByLabel("Use store credit")).toBeChecked();
+  await expect(page.getByText("Store credit applied")).toBeVisible();
+  if (await page.getByText("Nothing to pay for this order.").isVisible()) {
+    await expect(page.getByText("Amount due")).toHaveCount(0);
+  } else {
+    await expect(page.getByText("Amount due")).toBeVisible();
+    await choosePayLater(page);
+  }
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByRole("main").getByText("Store credit applied")).toBeVisible();
+});
+
