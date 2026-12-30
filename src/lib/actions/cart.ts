@@ -4,8 +4,9 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { StoreApiError, type Cart } from "@ecom/sdk";
 import { storeClient } from "@/lib/api/client";
-import { readCart, recordPlaced, writeCart, type CartCookie } from "@/lib/api/cookies";
+import { readCart, readSession, recordPlaced, writeCart, type CartCookie } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
+import { attachCart } from "@/lib/api/session";
 import { isNotFound, toClientCart } from "@/lib/data/cart";
 import { UUID } from "@/lib/utils/ids";
 import type { ActionResult } from "@/types/action";
@@ -19,9 +20,22 @@ const done = (cart: Cart): ActionResult<Cart> => {
 };
 
 async function newCart(): Promise<CartCookie> {
-  const { id, token } = await storeClient().createCart();
-  await writeCart({ id, token });
-  return { id, token };
+  const api = storeClient();
+  const { id, token } = await api.createCart();
+  const cart: CartCookie = { id, token };
+  const session = await readSession();
+  // New carts start as guest carts.
+  if (session) {
+    try {
+      await attachCart(api, { ...cart, owner: session.owner });
+      cart.owner = session.owner;
+    } catch (error) {
+      // A session that ended leaves this browser shopping as a guest.
+      if (!(error instanceof StoreApiError && error.status === 401) || (await readSession())) throw error;
+    }
+  }
+  await writeCart(cart);
+  return cart;
 }
 
 export async function addToCart(variantId: string, count: number): Promise<ActionResult<Cart>> {
@@ -37,7 +51,7 @@ export async function addToCart(variantId: string, count: number): Promise<Actio
         if (error instanceof StoreApiError && error.code === "cart_completed") {
           // Keep access to an order whose completion response never arrived.
           const { order_id } = await api.getCart(cart);
-          if (order_id) await recordPlaced({ cart_id: cart.id, id: order_id, token: cart.token });
+          if (order_id) await recordPlaced({ cart_id: cart.id, id: order_id, token: cart.token, owner: cart.owner });
         } else if (!isNotFound(error)) throw error;
       }
     }

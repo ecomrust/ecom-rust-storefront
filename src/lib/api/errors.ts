@@ -2,6 +2,7 @@ import "server-only";
 import { unstable_rethrow } from "next/navigation";
 import { StoreApiError } from "@ecom/sdk";
 import type { ActionError, ActionResult } from "@/types/action";
+import { inAction } from "./session";
 
 export function actionError(error: unknown): ActionError {
   unstable_rethrow(error);
@@ -19,7 +20,7 @@ export const fail = (code: string, message = code, extra: Partial<ActionError> =
 
 export async function run<T>(work: () => Promise<ActionResult<T>>): Promise<ActionResult<T>> {
   try {
-    return await work();
+    return await inAction(work);
   } catch (error) {
     return { ok: false, error: actionError(error) };
   }

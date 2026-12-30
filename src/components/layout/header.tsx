@@ -10,7 +10,7 @@ import { useCart } from "@/contexts/cart";
 import { useStore } from "@/contexts/store";
 import { categoryPath } from "@/lib/utils/paths";
 
-export function Header({ name, categories }: { name: string; categories: Category[] }) {
+export function Header({ name, categories, signedIn }: { name: string; categories: Category[]; signedIn: boolean }) {
   const { base, t } = useStore();
   const { cart, setDrawerOpen } = useCart();
   const pathname = usePathname();
@@ -21,8 +21,9 @@ export function Header({ name, categories }: { name: string; categories: Categor
     { href: `${base}/products`, label: t.nav.products },
     ...categories.map((c) => ({ href: `${base}${categoryPath(c.permalink)}`, label: c.name })),
   ];
-  const nav = (onClick?: () => void) =>
-    links.map(({ href, label }) => {
+  const account = { href: `${base}/account`, label: signedIn ? t.nav.account : t.nav.signIn };
+  const nav = (items: typeof links, onClick?: () => void) =>
+    items.map(({ href, label }) => {
       const active = href === base ? pathname === href : pathname === href || pathname.startsWith(`${href}/`);
       return (
         <Link
@@ -47,8 +48,9 @@ export function Header({ name, categories }: { name: string; categories: Categor
           {name}
         </Link>
         <nav aria-label={t.nav.label} className="hidden min-w-0 flex-1 flex-wrap md:flex">
-          {nav()}
+          {nav(links)}
         </nav>
+        <div className="hidden shrink-0 md:block">{nav([account])}</div>
         <Link
           href={`${base}/cart`}
           aria-label={count ? `${t.nav.openCart}, ${t.cart.items(count)}` : t.nav.openCart}
@@ -57,7 +59,7 @@ export function Header({ name, categories }: { name: string; categories: Categor
             event.preventDefault();
             setDrawerOpen(true);
           }}
-          className="ml-auto flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-md px-2 hover:bg-background"
+          className="ml-auto flex min-h-11 md:ml-0 min-w-11 shrink-0 items-center justify-center gap-1 rounded-md px-2 hover:bg-background"
         >
           <Icon name="cart" />
           {count > 0 && (
@@ -69,7 +71,7 @@ export function Header({ name, categories }: { name: string; categories: Categor
       </div>
       <Dialog open={menu} onClose={() => setMenu(false)} title={name} closeLabel={t.nav.closeMenu} drawer="left">
         <nav aria-label={t.nav.label} className="flex flex-col">
-          {nav(() => setMenu(false))}
+          {nav([...links, account], () => setMenu(false))}
         </nav>
       </Dialog>
     </header>

@@ -36,6 +36,7 @@ const env = {
   ECOM_SERVER__BIND: `127.0.0.1:${port}`,
   ECOM_SERVER__PUBLIC_URL: origin,
   ECOM_FILES_ROOT: join(dir, "files"),
+  ECOM_MAIL__SINK_DIR: join(dir, "mail"),
 };
 const mockBin = process.env.STRIPE_MOCK_BIN;
 const mockAddr = mockBin && `127.0.0.1:${await freePort()}`;
@@ -217,6 +218,7 @@ try {
       ECOM_TRUSTED_PROXY_HOPS: "1",
       ECOM_DEV_PAYMENT_ORIGIN: mockOrigin,
       E2E_PAYMENT_WEBHOOK: webhookUrl,
+      E2E_MAIL_DIR: env.ECOM_MAIL__SINK_DIR,
     },
   });
   code = await new Promise((done) => tests.once("exit", (status) => done(status ?? 1)));

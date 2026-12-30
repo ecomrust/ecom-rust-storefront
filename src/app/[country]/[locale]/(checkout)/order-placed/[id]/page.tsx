@@ -3,8 +3,7 @@ import { OrderPlaced } from "@/components/order/order-placed";
 import { routeParams, type Region } from "@/i18n/routing";
 import { storeClient } from "@/lib/api/client";
 import { readPlaced } from "@/lib/api/cookies";
-import { purchaseToken } from "@/lib/data/cart";
-import { orNotFound } from "@/lib/data/catalog";
+import { purchaseOrNotFound, purchaseToken } from "@/lib/data/cart";
 import { isUuid } from "@/lib/utils/ids";
 
 export const metadata = { title: "Order placed", robots: { index: false } };
@@ -14,8 +13,8 @@ export default async function OrderPlacedPage({ params }: { params: Promise<Regi
   if (!isUuid(id)) notFound();
   const byCart = (await readPlaced()).find((entry) => entry.cart_id === id);
   if (byCart) redirect(`${base}/order-placed/${byCart.id}`);
-  const token = await purchaseToken(id);
-  if (!token) notFound();
-  const order = await orNotFound(storeClient().getOrder(id, token));
+  const purchase = await purchaseToken(id);
+  if (!purchase) notFound();
+  const order = await purchaseOrNotFound(storeClient().getOrder(id, purchase.token, purchase.owner));
   return <OrderPlaced initial={order} />;
 }

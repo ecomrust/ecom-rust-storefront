@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { Cart, PaymentMethod, Requirement } from "@ecom/sdk/types";
+import type { Cart, PaymentMethod, Requirement, SavedAddress } from "@ecom/sdk/types";
+import { addressLines, addressTitle, signInHref } from "@/lib/account";
 import { DiscountCodes, type CodeWriter } from "@/components/cart/discount-codes";
 import { OrderLines } from "@/components/order/lines";
 import { OrderTotals } from "@/components/order/totals";
@@ -18,6 +19,7 @@ import {
   addressErrors,
   addressPatch,
   cartValues,
+  cleanAddress,
   deliveryChoice,
   emailValid,
   offeredRates,
@@ -77,12 +79,22 @@ function addressForm(cart: Cart, country: string): AddressForm {
   return cart.shipping_address ? saved : { ...saved, country_code: country.toUpperCase() };
 }
 
+const sameAddress = (a: AddressForm, b: SavedAddress) => JSON.stringify(cleanAddress(a)) === JSON.stringify(cleanAddress(b));
+
+export interface CheckoutAccount {
+  email: string;
+  /** Undefined when the saved addresses could not be loaded. */
+  addresses?: SavedAddress[];
+}
+
 export function CheckoutForm({
   initial,
   paymentMethods,
   paymentError,
   country,
+  account,
 }: {
+  account?: CheckoutAccount;
   initial: Cart;
   /** Undefined when the methods could not be loaded. */
   paymentMethods?: PaymentMethod[];
@@ -92,11 +104,22 @@ export function CheckoutForm({
   const { base, locale, t } = useStore();
   const router = useRouter();
   const [cart, setCartState] = useState(initial);
-  const [values, setValuesState] = useState<CheckoutValues>(() => ({
-    email: initial.email ?? "",
-    address: addressForm(initial, country),
-    delivery: deliveryChoice(initial),
-  }));
+  const book = account?.addresses ?? [];
+  const [savedId, setSavedId] = useState(() => {
+    const current = initial.shipping_address ? cleanAddress(initial.shipping_address) : undefined;
+    const match = current ? book.find((a) => sameAddress(current, a)) : (book.find((a) => a.is_default_shipping) ?? book[0]);
+    return match?.id ?? "";
+  });
+  const savedRef = useRef(savedId);
+  const [values, setValuesState] = useState<CheckoutValues>(() => {
+    const saved = book.find((a) => a.id === savedId);
+    return {
+      email: account?.email ?? initial.email ?? "",
+      address: saved ? cleanAddress(saved) : addressForm(initial, country),
+      delivery: deliveryChoice(initial),
+    };
+  });
+  const draft = useRef<AddressForm | null>(null);
   const [chosenMethod, setPayWith] = useState("");
   const payWith = chosenMethod || (paymentMethods?.length === 1 ? paymentMethods[0].id : "");
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -159,7 +182,10 @@ export function CheckoutForm({
         if (!section) break;
         const value = sectionValue(section, now);
         tried.set(section, value);
-        const result = await attempt(saves[section](cartRef.current, now));
+        const saved = section === "address" ? book.find((a) => a.id === savedRef.current && sameAddress(now.address, a)) : undefined;
+        const result = await attempt(
+          saved ? saveCheckout(cartRef.current.id, { shipping_address_id: saved.id }) : saves[section](cartRef.current, now),
+        );
         if (result.ok) {
           setCart(result.data);
           if (unsavedSections(result.data, valuesRef.current).includes(section) && sectionValue(section, valuesRef.current) === value) {
@@ -215,6 +241,15 @@ export function CheckoutForm({
     });
     queue.current = done.then(() => undefined);
     return done;
+  };
+
+  const chooseAddress = (id: string) => {
+    if (!savedRef.current) draft.current = valuesRef.current.address;
+    savedRef.current = id;
+    setSavedId(id);
+    const saved = book.find((a) => a.id === id);
+    edit({ address: saved ? cleanAddress(saved) : (draft.current ?? cleanAddress({ country_code: country })) });
+    void flush(false);
   };
 
   const { email, address, delivery } = values;
@@ -351,45 +386,86 @@ export function CheckoutForm({
         <fieldset disabled={unknown || placing} className="flex min-w-0 flex-col gap-6">
           <legend className="sr-only">{t.checkout.title}</legend>
           <Section title={t.checkout.contact}>
-            <Field
-              id="email"
-              type="email"
-              label={t.checkout.email}
-              autoComplete="email"
-              required
-              maxLength={254}
-              value={email}
-              error={touched.email && !emailValid(email) ? t.checkout.invalid.email : inputErrors.email}
-              onChange={(e) => edit({ email: e.target.value })}
-              onBlur={() => {
-                setTouched((s) => ({ ...s, email: true }));
-                void flush(false);
-              }}
-            />
+            {account && emailValid(account.email) ? (
+              <div className="flex flex-col gap-2">
+                <p className="text-label font-semibold">{t.checkout.email}</p>
+                <p className="wrap-anywhere">{account.email}</p>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-4">
+                {!account && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-label text-muted">{t.checkout.guest}</p>
+                    <Link href={signInHref(base, `${base}/checkout/${initial.id}`)} className="inline-flex min-h-11 items-center font-semibold underline">
+                      {t.checkout.signIn}
+                    </Link>
+                  </div>
+                )}
+                <Field
+                  id="email"
+                  type="email"
+                  label={t.checkout.email}
+                  autoComplete="email"
+                  required
+                  maxLength={254}
+                  value={email}
+                  error={touched.email && !emailValid(email) ? t.checkout.invalid.email : inputErrors.email}
+                  onChange={(e) => edit({ email: e.target.value })}
+                  onBlur={() => {
+                    setTouched((s) => ({ ...s, email: true }));
+                    void flush(false);
+                  }}
+                />
+              </div>
+            )}
           </Section>
           <Section title={t.checkout.address}>
-            <div className="grid gap-4 sm:grid-cols-2">
-              {ADDRESS_FIELDS.map((field) => {
-                const problem = touched[field] ? fieldErrors[field] : undefined;
-                return (
-                  <div key={field} className={field.startsWith("address") ? "sm:col-span-2" : "min-w-0"}>
-                    <Field
-                      id={field}
-                      label={t.checkout.fields[field]}
-                      autoComplete={AUTOCOMPLETE[field]}
-                      maxLength={field === "country_code" ? 2 : 200}
-                      value={address[field]}
-                      error={problem ? t.checkout.invalid[problem as "required" | "country"] : inputErrors[field]}
-                      onChange={(e) => edit({ address: { ...valuesRef.current.address, [field]: e.target.value } })}
-                      onBlur={() => {
-                        setTouched((s) => ({ ...s, [field]: true }));
-                        void flush(false);
-                      }}
-                    />
-                  </div>
-                );
-              })}
-            </div>
+            {account && !account.addresses && (
+              <div className="mb-4">
+                <Banner>{t.checkout.savedError}</Banner>
+              </div>
+            )}
+            {book.length > 0 && (
+              <fieldset className="mb-4 flex min-w-0 flex-col gap-2">
+                <legend className="sr-only">{t.checkout.savedAddresses}</legend>
+                <p className="text-label text-muted">{t.checkout.savedHelp}</p>
+                {book.map((a) => (
+                  <Choice key={a.id} name="saved-address" checked={savedId === a.id} onSelect={() => chooseAddress(a.id)} label={addressTitle(a)}>
+                    <span className="text-label wrap-anywhere text-muted">{addressLines(a).slice(a.label ? 0 : 1).join(", ")}</span>
+                  </Choice>
+                ))}
+                <Choice name="saved-address" checked={!savedId} onSelect={() => chooseAddress("")} label={t.checkout.newAddress} />
+              </fieldset>
+            )}
+            {(!savedId || !addressValid || ADDRESS_FIELDS.some((f) => inputErrors[f])) && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                {ADDRESS_FIELDS.map((field) => {
+                  const problem = touched[field] ? fieldErrors[field] : undefined;
+                  return (
+                    <div key={field} className={field.startsWith("address") ? "sm:col-span-2" : "min-w-0"}>
+                      <Field
+                        id={field}
+                        label={t.checkout.fields[field]}
+                        autoComplete={AUTOCOMPLETE[field]}
+                        maxLength={field === "country_code" ? 2 : 200}
+                        value={address[field]}
+                        error={problem ? t.checkout.invalid[problem as "required" | "country"] : inputErrors[field]}
+                        onChange={(e) => {
+                          // Editing a saved address makes it a new one.
+                          savedRef.current = "";
+                          setSavedId("");
+                          edit({ address: { ...valuesRef.current.address, [field]: e.target.value } });
+                        }}
+                        onBlur={() => {
+                          setTouched((s) => ({ ...s, [field]: true }));
+                          void flush(false);
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </Section>
           <Section title={t.checkout.delivery} busy={saving > 0 && ((addressPending && !addressFailed) || deliveryPending)}>
             {!addressValid ? (

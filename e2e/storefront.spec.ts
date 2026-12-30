@@ -81,6 +81,7 @@ test("completes a Pay later purchase and cancels it after a reload", async ({ pa
 
   const place = page.getByRole("button", { name: "Place order" });
   await expect(place).toBeDisabled();
+  await expect(page.getByText("Checking out as a guest. Sign in to use saved addresses.")).toBeVisible();
   await page.getByLabel("Email", { exact: true }).fill("not-an-email");
   await page.getByLabel("Email", { exact: true }).blur();
   await expect(page.getByText("Enter a valid email address.")).toBeVisible();

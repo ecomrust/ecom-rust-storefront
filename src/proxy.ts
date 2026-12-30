@@ -1,8 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { signInHref } from "@/lib/account";
 import { getConfig } from "@/lib/config";
 import { defaultRegion, prefix } from "@/i18n/routing";
+import { forwardedAddress, storeClient } from "@/lib/api/client";
+import { ACCESS, cookieIn, refreshIn, stalePurchases, type AccessCookie, type CookieWrite } from "@/lib/api/cookies";
+import { expiring, refreshWrites } from "@/lib/api/session";
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const base = prefix(defaultRegion());
   if (pathname !== base && !pathname.startsWith(`${base}/`)) {
@@ -12,7 +16,30 @@ export function proxy(request: NextRequest) {
     const prefixed = /^[a-z]{2}$/i.test(segments[0] ?? "") && /^[a-z]{2}(-[a-z]{2})?$/i.test(segments[1] ?? "");
     const rest = (prefixed ? segments.slice(2) : segments).join("/");
     url.pathname = rest ? `${base}/${rest}` : base;
-    return NextResponse.redirect(url);
+    const redirect = NextResponse.redirect(url);
+    if (rest === "account/reset-password") redirect.headers.set("Referrer-Policy", "no-referrer");
+    return redirect;
+  }
+  let writes: CookieWrite[] = [];
+  const apply = (next: CookieWrite[]) => {
+    for (const { name, value, maxAge } of next) {
+      if (maxAge) request.cookies.set(name, value);
+      else request.cookies.delete(name);
+    }
+    writes = [...writes, ...next];
+  };
+  const refresh = refreshIn(request.cookies);
+  if (refresh && expiring(cookieIn<AccessCookie>(request.cookies, ACCESS))) {
+    const buyer = forwardedAddress(request.headers.get("x-forwarded-for"), getConfig().trustedProxyHops);
+    apply((await refreshWrites(storeClient(), refresh, buyer)).writes);
+  }
+  apply(stalePurchases(request.cookies));
+  const rest = pathname.slice(base.length);
+  const guarded = rest.startsWith("/account/") && !["/account/register", "/account/forgot-password", "/account/reset-password"].includes(rest);
+  if (guarded && request.method === "GET" && !refreshIn(request.cookies)) {
+    const redirect = NextResponse.redirect(new URL(signInHref(base, `${pathname}${request.nextUrl.search}`), request.url));
+    for (const write of writes) redirect.cookies.set(write);
+    return redirect;
   }
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const policy = csp(nonce);
@@ -21,6 +48,11 @@ export function proxy(request: NextRequest) {
   headers.set("Content-Security-Policy", policy);
   const response = NextResponse.next({ request: { headers } });
   response.headers.set("Content-Security-Policy", policy);
+  if (pathname === `${base}/account/reset-password`) {
+    response.headers.set("Referrer-Policy", "no-referrer");
+    response.headers.set("X-Robots-Tag", "noindex, nofollow");
+  }
+  for (const write of writes) response.cookies.set(write);
   return response;
 }
 

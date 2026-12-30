@@ -3,7 +3,7 @@ import { ConfirmPayment } from "@/components/checkout/confirm-payment";
 import { routeParams, type Region } from "@/i18n/routing";
 import { storeClient } from "@/lib/api/client";
 import { readCart, readPayment, readPlaced } from "@/lib/api/cookies";
-import { orNotFound } from "@/lib/data/catalog";
+import { purchaseOrNotFound } from "@/lib/data/cart";
 import { isUuid } from "@/lib/utils/ids";
 
 export const metadata = { title: "Confirming payment", robots: { index: false }, referrer: "no-referrer" };
@@ -18,7 +18,7 @@ export default async function ConfirmPaymentPage({ params, searchParams }: {
   if (placed) redirect(`${base}/order-placed/${placed.id}`);
   const cookie = await readCart();
   if (!cookie || cookie.id !== id) notFound();
-  const cart = await orNotFound(storeClient().getCart(cookie));
+  const cart = await purchaseOrNotFound(storeClient().getCart(cookie));
   if (cart.completed_at && cart.order_id) redirect(`${base}/order-placed/${cart.order_id}`);
 
   const { session, ...rest } = await searchParams;

@@ -1,4 +1,4 @@
-import { choosePayLater, cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, openPayment, shop, storeApi, test } from "./support";
+import { newCustomer, registerCustomer, choosePayLater, cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, openPayment, shop, storeApi, test } from "./support";
 
 test.skip(live, "needs the contract fake's controls");
 
@@ -319,6 +319,110 @@ test("labels offline methods by name and explains a payment provider outage", as
   await page.getByRole("radio", { name: /^Card/ }).check();
   await control({ cart: cartId, providerDown: true });
   await page.getByRole("button", { name: "Continue to payment" }).click();
-  await expect(page.getByText("The payment provider is unavailable right now. Try again shortly.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("A service needed for checkout is unavailable right now. Try again shortly.")).toBeVisible({ timeout: 30_000 });
   await expectNoOverflow(page);
+});
+
+test("shows account outages, paging, and an ended session", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  const { cartId } = await openCheckout(page);
+  await control({ customer: email, addressesDown: true });
+  await page.reload();
+  await expect(page.getByText("Could not load your saved addresses. Enter the address below instead.")).toBeVisible();
+  await control({ customer: email, addressesDown: false });
+  for (const [label, value] of Object.entries({ "First name": "Grace", "Last name": "Hopper", Address: "1 Main Street", City: "Denver", "Postal code": "80202" })) {
+    await page.getByLabel(label, { exact: true }).fill(value);
+  }
+  await deliverySection(page).getByRole("radio").first().check();
+  await choosePayLater(page);
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByTestId("order-number")).toBeVisible();
+  const orderId = page.url().split("/").at(-1)!;
+  expect(orderId).not.toBe(cartId);
+  await control({ cloneOrders: orderId });
+
+  await page.goto(`${shop}/account/orders`);
+  const rows = page.getByRole("main").getByRole("listitem");
+  await expect(rows).toHaveCount(20);
+  await page.getByRole("link", { name: "Next page" }).click();
+  await expect(rows).toHaveCount(2);
+  await page.getByRole("link", { name: "First page" }).click();
+  await expect(rows).toHaveCount(20);
+
+  await rows.first().getByRole("link").click();
+  await expect(page.getByRole("heading", { name: /^Order R/ })).toBeVisible();
+  await control({ customer: email, customerDown: true });
+  const nav = page.getByRole("navigation", { name: "Account" });
+  await nav.getByRole("link", { name: "Addresses" }).click();
+  await expect(page.getByText("Could not load your addresses. Retry, or sign in again.")).toBeVisible();
+  await control({ customer: email, customerDown: false });
+  await page.getByRole("button", { name: "Retry page" }).click();
+  await expect(page.getByRole("heading", { name: "No saved addresses" })).toBeVisible();
+
+  await control({ customer: email, customerDown: true });
+  await nav.getByRole("link", { name: "Orders" }).click();
+  await expect(page.getByText("Could not load your orders. Retry, or sign in again.")).toBeVisible();
+  await control({ customer: email, customerDown: false });
+  await page.getByRole("button", { name: "Retry page" }).click();
+  await expect(rows).toHaveCount(20);
+  await control({ customer: email, customerDown: true });
+  await rows.first().getByRole("link").click();
+  await expect(page.getByText("Could not load this order. Retry, or go back to your orders.")).toBeVisible();
+  await control({ customer: email, customerDown: false });
+  await page.getByRole("button", { name: "Retry page" }).click();
+  await expect(page.getByRole("heading", { name: /^Order R/ })).toBeVisible();
+  await control({ customer: email, customerDown: true });
+  await nav.getByRole("link", { name: "Overview" }).click();
+  await expect(page.getByText("Could not load your account. Retry, or sign in again.")).toBeVisible();
+  await control({ customer: email, customerDown: false });
+
+  await control({ customer: email, revoke: true });
+  await page.goto(`${shop}/account/orders`);
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+});
+
+test("stops checkout when the customer's session was revoked", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  const { cartId } = await openCheckout(page);
+  for (const [label, value] of Object.entries({ "First name": "Grace", "Last name": "Hopper", Address: "1 Main Street", City: "Denver", "Postal code": "80202" })) {
+    await page.getByLabel(label, { exact: true }).fill(value);
+  }
+  await deliverySection(page).getByRole("radio").first().check();
+  await choosePayLater(page);
+  const place = page.getByRole("button", { name: "Place order" });
+  await expect(place).toBeEnabled();
+  const cart = await cartToken(page);
+  await expect.poll(async () => (await storeApi(`/carts/${cartId}`, { token: cart.token })).delivery_method_id).toBeTruthy();
+  await control({ customer: email, revoke: true });
+  await place.click();
+  await expect(page.getByText("Your session ended. Sign in again.")).toBeVisible();
+  expect((await storeApi(`/carts/${cartId}`, { token: cart.token })).order_id).toBeNull();
+  expect((await page.context().cookies()).filter((c) => /ecom_(cart|placed|refresh)$/.test(c.name))).toHaveLength(0);
+});
+
+test("keeps a new address form open when an earlier save finishes", async ({ page }) => {
+  await registerCustomer(page, await newCustomer(page));
+  await page.goto(`${shop}/account/addresses`);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`**${shop}/account/addresses`, async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: "Add address" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add address" });
+  for (const [label, value] of Object.entries({ "First name": "Grace", "Last name": "Hopper", Address: "1 Main Street", City: "Denver", "Postal code": "80202" })) {
+    await dialog.getByLabel(label, { exact: true }).fill(value);
+  }
+  await dialog.getByRole("button", { name: "Save address" }).click();
+  await expect(dialog.getByRole("button", { name: "Saving address" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "Add address" }).click();
+  await dialog.getByLabel("Label (optional)").fill("Work");
+  release();
+  await expect(page.getByText("Address saved.")).toBeVisible();
+  await expect(dialog.getByLabel("Label (optional)")).toHaveValue("Work");
 });
