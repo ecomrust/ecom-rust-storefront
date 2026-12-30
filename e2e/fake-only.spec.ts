@@ -500,7 +500,7 @@ test("retries pickup locations and downloads after an outage", async ({ page }) 
   await expect(page.getByText(/^This download is not available\./)).toBeVisible();
 });
 
-test("retries a download whose file read failed without spending another download", async ({ page }) => {
+test("retries downloads whose file reads failed without spending another download", async ({ page }) => {
   const email = await newCustomer(page);
   await page.goto(`${shop}/products/sewing-guide`);
   await page.getByRole("button", { name: "Add to cart" }).click();
@@ -517,6 +517,8 @@ test("retries a download whose file read failed without spending another downloa
   await control({ fileDown: true });
   try {
     expect((await page.request.get(`/api/downloads/${link.split("/").at(-1)}`)).status()).toBe(502);
+    expect((await page.request.get(`/api/downloads/${link.split("/").at(-1)}`)).status()).toBe(502);
+    expect(await used()).toBe(before.used + 1);
     await control({ fileDown: false });
     const again = await page.request.get(`/api/downloads/${link.split("/").at(-1)}`);
     expect(again.status()).toBe(200);

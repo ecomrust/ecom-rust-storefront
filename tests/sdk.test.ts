@@ -211,6 +211,28 @@ describe("StoreClient", () => {
     expect(await (await flaky.client.downloadDigitalLink("a.b")).text()).toBe("file");
     expect(flaky.calls.filter((c) => c.url.pathname.includes("/digital_links/"))).toHaveLength(1);
     expect(reads).toBe(1);
+
+    // A second failed read keeps the signed link, and only an expired link asks for a new download.
+    let outage = true;
+    let expired = false;
+    const twice = recorder(() => {
+      const path = twice.calls.at(-1)!.url.pathname;
+      if (path.includes("/digital_links/")) return new Response(null, { status: 302, headers: { location: "/files/private/x.y" } });
+      if (outage) return new Response(null, { status: 503 });
+      if (expired) {
+        expired = false;
+        return new Response(null, { status: 403 });
+      }
+      return new Response("file");
+    });
+    const spent = () => twice.calls.filter((c) => c.url.pathname.includes("/digital_links/")).length;
+    await expect(twice.client.downloadDigitalLink("a.b")).rejects.toMatchObject({ code: "invalid_response" });
+    await expect(twice.client.downloadDigitalLink("a.b")).rejects.toMatchObject({ code: "invalid_response" });
+    expect(spent()).toBe(1);
+    expired = true;
+    outage = false;
+    expect(await (await twice.client.downloadDigitalLink("a.b")).text()).toBe("file");
+    expect(spent()).toBe(2);
     const odd = recorder(() => new Response(null, { status: 302, headers: { location: "/api/v1/admin/me" } }));
     await expect(odd.client.downloadDigitalLink("a.b")).rejects.toMatchObject({ code: "invalid_response" });
     expect(odd.calls).toHaveLength(1);

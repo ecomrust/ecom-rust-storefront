@@ -303,17 +303,18 @@ export class StoreClient {
 
   /** Uses one download and returns the file it opens. */
   downloadDigitalLink = async (token: string): Promise<Response> => {
-    const key = token;
-    const kept = this.#signed.get(key);
+    const unread = () => new StoreApiError(502, "invalid_response", "The file could not be read");
+    const kept = this.#signed.get(token);
     if (kept && kept.expires > Date.now()) {
       const file = await this.#file(new URL(kept.url));
-      // A link that was reset or a file that went missing is asked for again.
-      if (file) {
-        this.#signed.delete(key);
-        return file;
+      if (file.ok) {
+        this.#signed.delete(token);
+        return file.response!;
       }
+      // The kernel already spent this download. Only an expired signed link earns a new one.
+      if (!file.expired) throw unread();
     }
-    this.#signed.delete(key);
+    this.#signed.delete(token);
     const response = await this.#link("GET", token);
     if (response.status !== 302) throw new StoreApiError(response.ok ? 502 : response.status, "internal_error", `Store API answered ${response.status}`);
     const origin = new URL(this.#base).origin;
@@ -324,17 +325,17 @@ export class StoreClient {
     const url = new URL(path, origin).href;
     // The kernel already spent the download, so a retry reads the signed file again.
     if (this.#signed.size >= 1000) this.#signed.clear();
-    this.#signed.set(key, { url, expires: Date.now() + 4 * 60_000 });
+    this.#signed.set(token, { url, expires: Date.now() + 4 * 60_000 });
     const file = await this.#file(new URL(url));
-    if (file) this.#signed.delete(key);
-    else throw new StoreApiError(502, "invalid_response", "The file could not be read");
-    return file;
+    if (!file.ok) throw unread();
+    this.#signed.delete(token);
+    return file.response!;
   };
 
-  async #file(url: URL): Promise<Response | undefined> {
+  async #file(url: URL): Promise<{ ok: boolean; expired: boolean; response?: Response }> {
     const file = await this.#fetch(url, { method: "GET", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30_000) })
       .catch(() => undefined);
-    if (!file?.ok) return undefined;
-    return new Response(await file.arrayBuffer(), { headers: file.headers });
+    if (!file?.ok) return { ok: false, expired: file?.status === 403 };
+    return { ok: true, expired: false, response: new Response(await file.arrayBuffer(), { headers: file.headers }) };
   }
 }

@@ -608,7 +608,6 @@ test.describe("pickup and downloads", () => {
     await page.getByRole("button", { name: "Place order" }).click();
     await expect(page.getByText(notice)).toBeVisible({ timeout: 45_000 });
   });
-});
 
   test("adds pickup-only stock and opens pickup when shipping runs out", async ({ page }) => {
     await page.goto(`${shop}/products/pickup-mug`);
@@ -627,3 +626,4 @@ test.describe("pickup and downloads", () => {
     await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
     await expect(page.getByText("Downtown Store")).toBeVisible();
   });
+});
