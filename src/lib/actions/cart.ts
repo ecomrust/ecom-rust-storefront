@@ -52,6 +52,8 @@ export async function addToCart(variantId: string, count: number): Promise<Actio
           // Keep access to an order whose completion response never arrived.
           const { order_id } = await api.getCart(cart);
           if (order_id) await recordPlaced({ cart_id: cart.id, id: order_id, token: cart.token, owner: cart.owner });
+        } else if (error instanceof StoreApiError && error.code === "invalid_token" && !(await readSession())) {
+          // The session ended elsewhere, so this press starts a guest cart.
         } else if (!isNotFound(error)) throw error;
       }
     }

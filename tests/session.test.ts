@@ -46,7 +46,7 @@ describe("customer session", () => {
     const old = tokens();
     const next = tokens();
     api.refreshSession.mockResolvedValue(next);
-    const refresh = { token: old.refresh_token, customer: "c", owner: "o" };
+    const refresh = { token: old.refresh_token, owner: "o" };
     const both = await Promise.all([session.refreshWrites(client(), refresh), session.refreshWrites(client(), refresh)]);
     const late = await session.refreshWrites(client(), refresh);
     expect(api.refreshSession).toHaveBeenCalledTimes(1);
@@ -141,6 +141,18 @@ describe("purchase cookies", () => {
     await expect(cookies.recordPlaced({ cart_id: "k", id: "o", token: "t", owner })).rejects.toMatchObject({ code: "invalid_token" });
     await expect(cookies.writePayment({ cart_id: "k", session_id: "s", key: "x", owner })).rejects.toMatchObject({ code: "invalid_token" });
     expect(jar.size).toBe(0);
+  });
+
+  it("remember which checkout an ended session closed", async () => {
+    await store(tokens());
+    await purchases((await cookies.readSession())!.owner);
+    api.refreshSession.mockRejectedValueOnce(new StoreApiError(401, "invalid_refresh_token", ""));
+    const access = (await cookies.readAccess())!.token;
+    await session.inAction(() => session.renewedAccess(client, access));
+    expect(await cookies.sessionEndedFor("k")).toBe(true);
+    expect(await cookies.sessionEndedFor("other")).toBe(false);
+    await cookies.clearEnded();
+    expect(await cookies.sessionEndedFor("k")).toBe(false);
   });
 
   it("move from a guest to the session that guest starts", async () => {

@@ -356,6 +356,7 @@ export function CheckoutForm({
     if (!["network_error", "internal_error", "idempotency_key_in_progress", "completion_in_progress"].includes(result.error.code)) {
       submission.current = null;
     }
+    if (result.error.code === "invalid_token") return stop(result.error);
     await refresh();
     stop(result.error);
   }
