@@ -10,7 +10,7 @@ import { readCart, readPayment, readPlaced, sessionEndedFor } from "@/lib/api/co
 import { offeredMethods } from "@/lib/checkout/requirements";
 import { getConfig } from "@/lib/config";
 import { getCustomer } from "@/lib/data/account";
-import { purchaseOrNotFound, toClientCart } from "@/lib/data/cart";
+import { checkoutCart, toClientCart } from "@/lib/data/cart";
 
 export const metadata = { title: "Checkout", robots: { index: false } };
 
@@ -27,10 +27,7 @@ export default async function Checkout({ params, searchParams }: {
   if (!cookie || cookie.id !== id) notFound();
 
   const api = storeClient();
-  const found = await api.getCart(cookie).catch((error) => {
-    if (error instanceof StoreApiError && error.code === "invalid_token") return undefined;
-    return purchaseOrNotFound<never>(Promise.reject(error));
-  });
+  const found = await checkoutCart(cookie);
   if (!found) return <SessionEnded base={base} t={t} />;
   const cart = toClientCart(found);
   if (cart.completed_at && cart.order_id) redirect(`${base}/order-placed/${cart.order_id}`);

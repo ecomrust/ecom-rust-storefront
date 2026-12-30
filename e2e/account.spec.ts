@@ -121,6 +121,7 @@ async function addAddress(page: Page, label: string, street: string) {
   await dialog.getByRole("button", { name: "Save address" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText("Address saved.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: label })).toBeVisible();
 }
 
 test("keeps addresses, checks out with one, and reads the order", async ({ page }) => {

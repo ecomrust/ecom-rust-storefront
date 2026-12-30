@@ -407,6 +407,18 @@ test("stops checkout when the customer's session was revoked", async ({ page }) 
   expect((await page.context().cookies()).filter((c) => /ecom_(cart|placed|refresh)$/.test(c.name))).toHaveLength(0);
 });
 
+test("explains an ended session on the payment return page", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  const { cartId } = await openCheckout(page);
+  await control({ customer: email, revoke: true });
+  expect((await page.context().cookies()).some((c) => c.name.endsWith("ecom_access"))).toBe(true);
+  await page.goto(`${shop}/confirm-payment/${cartId}`);
+  await expect(page.getByText("Your session ended. Sign in again.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+  await expectNoOverflow(page);
+});
+
 test("adds to a guest cart on the first press after a revoked session", async ({ page }) => {
   const email = await newCustomer(page);
   await registerCustomer(page, email);
@@ -444,4 +456,5 @@ test("keeps a new address form open when an earlier save finishes", async ({ pag
   release();
   await expect(page.getByText("Address saved.")).toBeVisible();
   await expect(dialog.getByLabel("Label (optional)")).toHaveValue("Work");
+  await expect(dialog.getByRole("checkbox", { name: "Default address" })).not.toBeChecked();
 });
