@@ -27,7 +27,8 @@ export async function storeApi(path: string, init: { method?: string; body?: unk
 }
 
 export async function control(body: Record<string, unknown>) {
-  await fetch(`${apiUrl}/_control`, { method: "POST", body: JSON.stringify(body) });
+  const response = await fetch(`${apiUrl}/_control`, { method: "POST", body: JSON.stringify(body) });
+  return (await response.json()) as Record<string, unknown>;
 }
 
 export interface Seen {
@@ -109,7 +110,7 @@ export async function fillCheckout(page: Page) {
 
 export async function addFirstProduct(page: Page) {
   const listed = await storeApi("/products");
-  const product = listed.data.find((p: { purchasable: boolean }) => p.purchasable);
+  const product = listed.data.find((p: { purchasable: boolean; digital?: boolean }) => p.purchasable && !p.digital);
   expect(product, "a purchasable product is published").toBeDefined();
   await page.goto(`${shop}/products/${product.slug}`);
   await page.getByRole("button", { name: "Add to cart" }).click();
@@ -229,6 +230,36 @@ export async function resetLink(email: string): Promise<string> {
       const response = await fetch(`${apiUrl}/_control`, { method: "POST", body: JSON.stringify({ resetToken: email }) });
       const { token } = await response.json();
       link = token ? `/account/reset-password?token=${token}` : undefined;
+    }
+    return link;
+  }, { timeout: 30_000 }).toBeTruthy();
+  return link!;
+}
+
+function mailedDownload(email: string): string | undefined {
+  const dir = process.env.E2E_MAIL_DIR!;
+  if (!existsSync(dir)) return undefined;
+  for (const file of readdirSync(dir)) {
+    const mail = readFileSync(join(dir, file), "utf8");
+    if (!mail.includes(email)) continue;
+    for (const part of mail.split("Content-Transfer-Encoding: base64").slice(1)) {
+      const body = Buffer.from(part.trim().split(/\r?\n\r?\n/)[0], "base64").toString();
+      const link = body.match(/https?:\/\/\S+\/downloads\/[0-9a-f]{32}\.[0-9a-f]{64}/)?.[0];
+      if (link) return link;
+    }
+  }
+  return undefined;
+}
+
+/** The download link emailed to `email`. */
+export async function downloadLink(email: string): Promise<string> {
+  let link: string | undefined;
+  await expect.poll(async () => {
+    if (live) link = mailedDownload(email);
+    else {
+      const response = await fetch(`${apiUrl}/_control`, { method: "POST", body: JSON.stringify({ downloadToken: email }) });
+      const { token } = await response.json();
+      link = token ? `/downloads/${token}` : undefined;
     }
     return link;
   }, { timeout: 30_000 }).toBeTruthy();

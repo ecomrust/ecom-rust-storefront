@@ -11,6 +11,7 @@ import { cancelOrder } from "@/lib/actions/checkout";
 import { paymentState } from "@/lib/checkout/requirements";
 import { formatMoney } from "@/lib/utils/money";
 import { OrderLines } from "./lines";
+import { PickupLocationText } from "./pickup-location";
 import { OrderTotals } from "./totals";
 
 export function OrderPlaced({ initial }: { initial: Order }) {
@@ -25,6 +26,8 @@ export function OrderPlaced({ initial }: { initial: Order }) {
   const paid = ["paid", "overcharged"].includes(order.payment_status);
   const captured = order.payments.some((p) => p.status === "completed");
   const cancellable = order.status === "placed" && !captured && order.fulfillment_status === "unfulfilled";
+
+  const pickup = order.fulfillments?.find((f) => f.fulfillment_type === "pickup")?.pickup_location;
 
   async function confirm() {
     setPending(true);
@@ -68,6 +71,18 @@ export function OrderPlaced({ initial }: { initial: Order }) {
         <OrderLines lines={order.items} currency={order.currency} locale={locale} base={base} />
         <OrderTotals totals={order} locale={locale} t={t} />
       </Card>
+      {!canceled && order.fulfillments?.some((f) => f.fulfillment_type === "digital") && (
+        <Card className="flex flex-col gap-2">
+          <h2>{t.downloads.title}</h2>
+          <p>{t.downloads.byEmail}</p>
+        </Card>
+      )}
+      {pickup && (
+        <Card className="flex flex-col gap-4">
+          <h2>{t.account.pickup}</h2>
+          <PickupLocationText location={pickup} />
+        </Card>
+      )}
       {order.payments.length > 0 && (
         <Card className="flex flex-col gap-4">
           <h2>{t.order.payment}</h2>

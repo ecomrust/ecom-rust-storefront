@@ -76,6 +76,20 @@ beforeEach(() => {
 });
 
 describe("placeOrder", () => {
+  it("places pickup and digital-only orders without an address", async () => {
+    const spot = id(7);
+    const pickup = fakeApi({ shipping_address: null, preferred_stock_location_id: spot, fulfillments: [{ ...shipment(deliveryId), fulfillment_type: "pickup" }] });
+    const expected = { email: "a@b.co", pickup_location_id: spot, delivery_rates: { [shipmentId]: deliveryId } };
+    expect((await placeOrder({ ...input, expected: { ...expected, pickup_location_id: undefined } })).ok).toBe(false);
+    expect((await placeOrder({ ...input, expected })).ok).toBe(true);
+    expect(pickup.completeCart).toHaveBeenCalled();
+
+    state.placed = [];
+    const digital = fakeApi({ shipping_address: null, fulfillments: [{ ...shipment(deliveryId), fulfillment_type: "digital" }] });
+    expect((await placeOrder({ ...input, expected: { email: "a@b.co", delivery_rates: {} } })).ok).toBe(true);
+    expect(digital.completeCart).toHaveBeenCalled();
+  });
+
   it("pays and completes with keys derived from the submission", async () => {
     const api = fakeApi();
     expect(await placeOrder(input)).toEqual({ ok: true, data: { orderId } });

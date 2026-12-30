@@ -7,6 +7,7 @@ import { routeParams, type Region } from "@/i18n/routing";
 import { storeClient } from "@/lib/api/client";
 import { StoreApiError } from "@ecom/sdk";
 import { readCart, readPayment, readPlaced, sessionEndedFor } from "@/lib/api/cookies";
+import { digitalOnly } from "@/lib/checkout/input";
 import { offeredMethods } from "@/lib/checkout/requirements";
 import { getConfig } from "@/lib/config";
 import { getCustomer } from "@/lib/data/account";
@@ -47,6 +48,14 @@ export default async function Checkout({ params, searchParams }: {
       throw error;
     },
   );
+  // An unknown offer still shows the choice, whose locations can be retried.
+  const pickup = !digitalOnly(cart) && await api.listDeliveryMethods("pickup").then(
+    ({ data }) => data.some((m) => m.fulfillment_type === "pickup"),
+    (error) => {
+      if (error instanceof StoreApiError) return true;
+      throw error;
+    },
+  );
   const customer = await getCustomer();
   const account = customer && (!cart.customer_id || cart.customer_id === customer.id)
     ? {
@@ -69,7 +78,7 @@ export default async function Checkout({ params, searchParams }: {
         </Link>
         <h1>{t.checkout.title}</h1>
       </div>
-      <CheckoutForm initial={cart} paymentMethods={payments} paymentError={paymentError} country={country} account={account} />
+      <CheckoutForm initial={cart} paymentMethods={payments} paymentError={paymentError} country={country} account={account} pickupOffered={pickup} />
     </div>
   );
 }

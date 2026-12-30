@@ -4,8 +4,8 @@ const config: NextConfig = {
   agentRules: false,
   poweredByHeader: false,
   experimental: { agentUpgrade: false },
-  // Development logs would otherwise show passwords and reset tokens.
-  logging: { serverFunctions: false, incomingRequests: { ignore: [/reset-password/] } },
+  // Development logs would otherwise show passwords and reset or download tokens.
+  logging: { serverFunctions: false, incomingRequests: { ignore: [/reset-password/, /\/downloads\//] } },
   async headers() {
     return [
       {
@@ -17,6 +17,8 @@ const config: NextConfig = {
           { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
         ],
       },
+      // These headers win over the ones a route handler sets.
+      { source: "/api/downloads/:token", headers: [{ key: "Referrer-Policy", value: "no-referrer" }] },
     ];
   },
 };

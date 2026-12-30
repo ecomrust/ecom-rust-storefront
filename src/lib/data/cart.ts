@@ -1,13 +1,18 @@
 import "server-only";
 import { notFound } from "next/navigation";
 import { cache } from "react";
-import { StoreApiError, type Cart } from "@ecom/sdk";
+import { StoreApiError, type Cart, type Order } from "@ecom/sdk";
 import { storeClient } from "@/lib/api/client";
 import { readCart, readPlaced, type CartCookie } from "@/lib/api/cookies";
 
 export function toClientCart(cart: Cart & { token?: string | null }): Cart {
   const { token: _token, ...rest } = cart;
   return rest;
+}
+
+/** Confirmation shows no download links, so their tokens stay on the server. */
+export function withoutDownloads({ digital_links: _links, ...order }: Order): Order {
+  return order;
 }
 
 export const isNotFound = (error: unknown) => error instanceof StoreApiError && error.status === 404;

@@ -15,6 +15,7 @@ const TARGETS: Record<string, CheckoutSection> = {
   ship_address_outside_market: "address",
   delivery_method_required: "delivery",
   pickup_point_required: "delivery",
+  pickup_location_required: "delivery",
   delivery_unavailable: "delivery",
   payment_required: "payment",
   payment_method_unavailable: "payment",

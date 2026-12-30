@@ -1,5 +1,5 @@
 // In-memory stand-in for the kernel Store API, using its routes, field names and error codes.
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
 
@@ -61,7 +61,9 @@ product("Straw Hat", [["12.00", 500]]);
 product("Canvas Tote", [["18.00", 0]]);
 product("Limited Mug", [["9.00", 2]], { category: null });
 product("Sample Scarf", [["15.00", 100, [size.values[0].id]], [null, 100, [size.values[1].id]]], { options: [size] });
-for (let i = 1; i <= 22; i++) product(`Pantry Item ${i}`, [["3.00", 50]], { category: null });
+product("Pickup Mug", [["6.00", 5]], { category: null }).variants[0].pickupOnly = true;
+product("Sewing Guide", [["8.00", 100000]], { category: null }).digital = true;
+for (let i = 1; i <= 20; i++) product(`Pantry Item ${i}`, [["3.00", 50]], { category: null });
 
 const method = (name, is_default, min, max) => ({
   id: randomUUID(), name, code: name.toLowerCase(), fulfillment_type: "shipping",
@@ -73,6 +75,17 @@ const offers = [
   { method: delivery, cost: "0.00", countries: ["US", "CA"] },
   { method: express, cost: "9.50", countries: ["US"] },
 ];
+const pickup = { ...method("Store pickup", false, null, null), fulfillment_type: "pickup" };
+const pickupOffer = { method: pickup, cost: "0.00", countries: [] };
+const downloads = { ...method("Digital delivery", false, null, null), fulfillment_type: "digital" };
+const spot = (name, city) => ({
+  id: randomUUID(), name, address1: "10 Market Street", address2: null, city, state_code: null, postal_code: null, country_code: "US",
+  phone: null, pickup_instructions: "Ask at the front desk.", pickup_ready_in_minutes: null,
+});
+const spots = [spot("Downtown Store", "Portland"), spot("Harbor Store", "Seattle")];
+const PICKUP_STOCK = 200;
+const GUIDE = "%PDF sewing guide";
+const links = new Map();
 const payLater = { id: randomUUID(), name: "Pay later", description: null, provider: "ecom.payments:offline", session_required: false, source_required: false, storefront_adapter: "offline" };
 const card = { id: randomUUID(), name: "Card", description: null, provider: "ecom.stripe:checkout", session_required: true, source_required: false, storefront_adapter: "redirect" };
 const bank = { ...payLater, id: randomUUID(), name: "Bank transfer" };
@@ -82,7 +95,7 @@ const orders = new Map();
 const replays = new Map();
 const outcomes = new Map();
 
-const variantJson = (v) => ({ id: v.id, sku: v.sku, price: v.price, options_text: v.options_text, option_value_ids: v.option_value_ids, in_stock: v.stock > 0, purchasable: Boolean(v.price) && v.stock > 0 });
+const variantJson = (v) => ({ id: v.id, sku: v.sku, price: v.price, options_text: v.options_text, option_value_ids: v.option_value_ids, in_stock: v.stock > 0 || Boolean(v.pickupOnly), purchasable: Boolean(v.price) && (v.stock > 0 || Boolean(v.pickupOnly)) });
 const imageUrl = (p) => `${origin}/files/public/${p.id}/a.png`;
 function productJson(p) {
   const variants = p.variants.map(variantJson);
@@ -93,6 +106,7 @@ function productJson(p) {
     description: p.description,
     purchasable: variants.some((v) => v.purchasable),
     in_stock: variants.some((v) => v.in_stock),
+    digital: Boolean(p.digital),
     default_variant_id: variants[0].id,
     price: variants.find((v) => v.price)?.price ?? null,
     thumbnail_url: p.image ? imageUrl(p) : null,
@@ -110,7 +124,12 @@ const lineJson = (l) => {
   return { id: l.id, variant_id: v.id, product_id: p.id, quantity: l.quantity, price: l.price, amount: decimal(cents(l.price) * BigInt(l.quantity)), name: p.name, sku: v.sku, options_text: v.options_text };
 };
 const itemsOf = (c) => c.items.reduce((sum, l) => sum + cents(l.price) * BigInt(l.quantity), 0n);
-const offered = (c) => (c.items.length && c.shipping_address ? offers.filter((o) => o.countries.includes(c.shipping_address.country_code)) : []);
+const isDigital = (l) => Boolean(findVariant(l.variant_id).p.digital);
+const physical = (c) => c.items.some((l) => !isDigital(l));
+const offered = (c) =>
+  !physical(c) ? []
+  : c.preferred_stock_location_id ? [pickupOffer]
+  : c.shipping_address ? offers.filter((o) => o.countries.includes(c.shipping_address.country_code)) : [];
 const chosen = (c) => offered(c).find((o) => o.method.id === c.delivery_method_id);
 const deliveryOf = (c) => cents(chosen(c)?.cost ?? "0.00");
 const settings = { tax_inclusive: false, fee: null, methods: null };
@@ -159,12 +178,21 @@ const inDays = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(
 function fulfillments(c) {
   const rates = offered(c).map(({ method: m, cost }) => ({
     id: c.rateIds[m.id], delivery_method_id: m.id, name: m.name, cost, total: cost,
-    selected: m.id === c.delivery_method_id, estimated_delivery_date: inDays(m.estimated_transit_business_days_max),
+    selected: m.id === c.delivery_method_id,
+    estimated_delivery_date: m.estimated_transit_business_days_max ? inDays(m.estimated_transit_business_days_max) : null,
   }));
-  if (!rates.length) return [];
-  const selected = rates.find((rate) => rate.selected);
-  const cost = selected?.cost ?? "0.00";
-  return [{ id: c.fulfillmentId, fulfillment_type: "shipping", currency: "USD", cost, total: cost, selected_delivery_rate_id: selected?.id ?? null, delivery_rates: rates }];
+  const out = [];
+  if (rates.length) {
+    const selected = rates.find((rate) => rate.selected);
+    const cost = selected?.cost ?? "0.00";
+    const at = spots.find((l) => l.id === c.preferred_stock_location_id) ?? null;
+    out.push({ id: c.fulfillmentId, fulfillment_type: at ? "pickup" : "shipping", currency: "USD", cost, total: cost, selected_delivery_rate_id: selected?.id ?? null, delivery_rates: rates, pickup_location: at });
+  }
+  if (c.items.some(isDigital)) {
+    const rate = { id: c.rateIds[downloads.id], delivery_method_id: downloads.id, name: downloads.name, cost: "0.00", total: "0.00", selected: true, estimated_delivery_date: null };
+    out.push({ id: c.downloadId, fulfillment_type: "digital", currency: "USD", cost: "0.00", total: "0.00", selected_delivery_rate_id: rate.id, delivery_rates: [rate], pickup_location: null });
+  }
+  return out;
 }
 
 function requirements(c) {
@@ -173,9 +201,10 @@ function requirements(c) {
   if (!c.items.length) need("cart", "line_items_required");
   if (c.items.some((l) => findVariant(l.variant_id).p.archived)) need("cart", "not_orderable");
   if (!c.email) need("address", "email_required");
-  if (c.items.length && !c.shipping_address) need("address", "ship_address_required");
-  if (c.items.length && c.shipping_address && !offered(c).length) need("delivery", "delivery_unavailable");
-  else if (c.items.length && !c.delivery_method_id) need("delivery", "delivery_method_required");
+  const placed = c.shipping_address || c.preferred_stock_location_id;
+  if (physical(c) && !placed) need("address", "ship_address_required");
+  if (physical(c) && placed && !offered(c).length) need("delivery", "delivery_unavailable");
+  else if (physical(c) && !c.delivery_method_id) need("delivery", "delivery_method_required");
   if (cents(totalOf(c)) > 0n && !c.payments.length) need("payment", "payment_required");
   return out;
 }
@@ -189,7 +218,8 @@ function cartJson(c, token = null) {
     ...totalsOf(c),
     total_quantity: c.items.reduce((n, l) => n + l.quantity, 0),
     totals_stale: Boolean(c.totals_stale),
-    delivery_method_id: c.delivery_method_id,
+    delivery_method_id: c.delivery_method_id ?? (c.items.length && !physical(c) ? downloads.id : null),
+    preferred_stock_location_id: c.preferred_stock_location_id,
     shipping_address: c.shipping_address,
     customer_id: c.customer_id ?? null,
     current_step: "address",
@@ -228,7 +258,13 @@ function afterCode(c) {
   return failure ? fail(422, failure) : cartJson(c);
 }
 
-const orderJson = ({ token: _token, customer_id: _customer, ...order }) => order;
+const linkJson = (l) => {
+  const exceeded = l.access_counter >= l.authorized_clicks;
+  const paid = orders.get(l.order_id)?.status === "placed";
+  return { ...l, access_limit_exceeded: exceeded, authorizable: paid && !exceeded };
+};
+const linksOf = (test) => [...links.values()].filter(test).map(linkJson);
+const orderJson = ({ token: _token, customer_id: _customer, ...order }) => ({ ...order, digital_links: linksOf((l) => l.order_id === order.id) });
 const orderSummary = (order) => {
   const { id, number, status, payment_status, fulfillment_status, cart_id, email, currency, item_total, delivery_total, discount_total, additional_tax_total, total, total_quantity, completed_at, canceled_at, created_at } = order;
   return { id, number, status, payment_status, fulfillment_status, cart_id, email, currency, item_total, delivery_total, discount_total, additional_tax_total, total, total_quantity, completed_at, canceled_at, created_at };
@@ -276,13 +312,31 @@ function complete(c, expected) {
     items: body.items,
     payments: c.payments.map((p) => ({ ...p, status: p.status === "completed" ? "completed" : "pending" })),
     shipping_address: c.shipping_address,
-    fulfillments: [{
-      id: c.fulfillmentId, number: `F${1000 + orders.size}`, status: "unfulfilled", fulfillment_type: "shipping", currency: "USD",
-      cost: body.delivery_total, total: body.delivery_total, delivery_method_name: chosen(c)?.method.name ?? null,
+    fulfillments: body.fulfillments.map((f) => ({
+      id: f.id, number: `F${1000 + orders.size}`, status: "unfulfilled", fulfillment_type: f.fulfillment_type, currency: "USD",
+      cost: f.cost, total: f.cost, delivery_method_name: f.delivery_rates.find((rate) => rate.selected)?.name ?? null,
       tracking_number: null, carrier: null, deliveries: [], fulfilled_at: null, delivered_at: null, canceled_at: null,
-      items: body.items.map((l) => ({ id: randomUUID(), line_item_id: l.id, variant_id: l.variant_id, name: l.name, quantity: l.quantity, status: "on_hand" })),
-    }],
+      pickup_location: f.pickup_location,
+      items: body.items.filter((l) => isDigital(l) === (f.fulfillment_type === "digital"))
+        .map((l) => ({ id: randomUUID(), line_item_id: l.id, variant_id: l.variant_id, name: l.name, quantity: l.quantity, status: "on_hand" })),
+    })),
   };
+  // Downloads are issued once the order is paid.
+  const download = order.fulfillments.find((f) => f.fulfillment_type === "digital");
+  if (download && order.payments.every((p) => p.status === "completed")) {
+    Object.assign(download, { status: "fulfilled", fulfilled_at: now() });
+    if (order.fulfillments.length === 1) order.fulfillment_status = "fulfilled";
+    for (const item of download.items) {
+      const id = randomUUID();
+      const token = `${id.replaceAll("-", "")}${"."}${randomBytes(32).toString("hex")}`;
+      links.set(token, {
+        id, order_id: order.id, line_item_id: item.line_item_id, digital_asset_id: randomUUID(), filename: "sewing-guide.pdf",
+        content_type: "application/pdf", byte_size: GUIDE.length, access_counter: 0, authorized_clicks: 3 * item.quantity,
+        expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(), expired: false, token,
+        download_url: `${origin}/api/v1/store/digital_links/${token}`,
+      });
+    }
+  }
   for (const l of c.items) findVariant(l.variant_id).v.stock -= l.quantity;
   orders.set(order.id, order);
   Object.assign(c, { completed_at: order.completed_at, order_id: order.id });
@@ -429,6 +483,11 @@ const routes = [
     const more = start + limit < all.length;
     return { data: page.map(orderSummary), meta: { next_cursor: more ? page.at(-1).id : null, has_more: more } };
   }],
+  ["GET", /^customers\/me\/digital_links$/, ({ customer }) => {
+    const c = me(customer);
+    if (c.downloadsDown) fail(503, "network_error");
+    return list(linksOf((l) => orders.get(l.order_id)?.customer_id === c.id && orders.get(l.order_id).status === "placed"));
+  }],
   ["GET", /^customers\/me\/orders\/([^/]+)$/, ({ customer, params: [id] }) => {
     const order = orders.get(id);
     if (!order || order.customer_id !== me(customer).id) fail(404, "not_found");
@@ -446,7 +505,13 @@ const routes = [
   ["GET", /^delivery_methods$/, ({ query }) => {
     const kind = query.get("filter[fulfillment_type][eq]");
     if (kind && !["shipping", "pickup", "digital"].includes(kind)) fail(422, "validation_error");
-    return list([delivery, express].filter((m) => !kind || m.fulfillment_type === kind));
+    return list([delivery, express, pickup].filter((m) => !kind || m.fulfillment_type === kind));
+  }],
+  ["GET", /^delivery_methods\/([^/]+)\/pickup_locations$/, ({ params: [id], query, token }) => {
+    if (id !== pickup.id) return list([]);
+    const c = cartFor(query.get("cart_id"), token);
+    if (c.pickupDown) fail(503, "network_error");
+    return list(c.items.some((l) => !isDigital(l) && l.quantity > PICKUP_STOCK) ? [] : spots);
   }],
   ["GET", /^categories$/, () => list(categories)],
   ["GET", /^categories\/([^/]+)$/, ({ params: [key] }) => categories.find((c) => c.id === key || c.permalink === key) ?? fail(404, "not_found")],
@@ -467,7 +532,8 @@ const routes = [
   }],
   ["POST", /^carts$/, () => {
     const c = { id: randomUUID(), token: randomUUID(), email: null, delivery_method_id: null, shipping_address: null, completed_at: null, order_id: null, items: [], payments: [], codes: [],
-      fulfillmentId: randomUUID(), rateIds: Object.fromEntries(offers.map((o) => [o.method.id, randomUUID()])) };
+      preferred_stock_location_id: null, downloadId: randomUUID(),
+      fulfillmentId: randomUUID(), rateIds: Object.fromEntries([delivery, express, pickup, downloads].map((m) => [m.id, randomUUID()])) };
     carts.set(c.id, c);
     return [201, cartJson(c, c.token)];
   }],
@@ -483,12 +549,20 @@ const routes = [
     if (body.email) c.email = body.email.toLowerCase();
     if (body.shipping_address) {
       if (!body.shipping_address.city || body.shipping_address.country_code?.length !== 2) fail(422, "validation_error");
+      // Units stocked only at pickup stores cannot be reserved for shipping.
+      if (c.items.some((l) => findVariant(l.variant_id).v.pickupOnly)) fail(422, "out_of_stock");
       c.shipping_address = { address2: null, state_code: null, ...body.shipping_address, id: randomUUID() };
       if (c.items.length && !chosen(c)) c.delivery_method_id = null;
     }
+    if (body.preferred_stock_location_id !== undefined) {
+      const at = body.preferred_stock_location_id;
+      if (at !== null && !spots.some((l) => l.id === at)) fail(422, "validation_error", {}, { preferred_stock_location_id: ["is not a pickup location"] });
+      c.preferred_stock_location_id = at;
+      if (!chosen(c)) c.delivery_method_id = null;
+    }
     if (body.delivery_method_id) {
-      if (!offers.some((o) => o.method.id === body.delivery_method_id)) fail(422, "delivery_method_required");
-      if (c.items.length && c.shipping_address && !offered(c).some((o) => o.method.id === body.delivery_method_id)) fail(422, "delivery_unavailable");
+      if (![delivery, express, pickup].some((m) => m.id === body.delivery_method_id)) fail(422, "delivery_method_required");
+      if (physical(c) && (c.shipping_address || c.preferred_stock_location_id) && !offered(c).some((o) => o.method.id === body.delivery_method_id)) fail(422, "delivery_unavailable");
       c.delivery_method_id = body.delivery_method_id;
     }
     return cartJson(c);
@@ -496,6 +570,7 @@ const routes = [
   ["PATCH", /^carts\/([^/]+)\/fulfillments\/([^/]+)$/, ({ params: [id, fulfillment], token, body }) => {
     const c = editable(cartFor(id, token));
     const found = fulfillments(c).find((f) => f.id === fulfillment) ?? fail(404, "not_found");
+    if (found.fulfillment_type === "digital") fail(422, "rate_not_on_fulfillment");
     const rate = found.delivery_rates.find((r) => r.id === body.selected_delivery_rate_id) ??
       fail(422, "rate_not_on_fulfillment", {}, { selected_delivery_rate_id: ["is not on this fulfillment"] });
     c.delivery_method_id = rate.delivery_method_id;
@@ -607,6 +682,17 @@ function control(body) {
   if (body.resetToken) return { token: resets.get(body.resetToken) ?? null };
   if (body.customerDown !== undefined) customer.down = body.customerDown;
   if (body.addressesDown !== undefined) customer.addressesDown = body.addressesDown;
+  if (body.downloadsDown !== undefined) customer.downloadsDown = body.downloadsDown;
+  if (body.pickupDown !== undefined) cart.pickupDown = body.pickupDown;
+  if (body.linksDown !== undefined) settings.linksDown = body.linksDown;
+  if (body.fileDown !== undefined) settings.fileDown = body.fileDown;
+  if (body.fileDelay !== undefined) settings.fileDelay = body.fileDelay;
+  if (body.fileExpired !== undefined) settings.fileExpired = body.fileExpired;
+  if (body.usedDownloads) return { used: linksOf(() => true).reduce((n, l) => n + l.access_counter, 0) };
+  if (body.downloadToken) {
+    const order = [...orders.values()].findLast((o) => o.email === body.downloadToken);
+    return { token: linksOf((l) => l.order_id === order?.id)[0]?.token ?? null };
+  }
   if (body.revoke) for (const login of logins.values()) if (login.customer === customer) login.revoked = true;
   if (body.track) {
     const order = orders.get(body.track);
@@ -648,6 +734,13 @@ createServer(async (req, res) => {
   };
   const url = new URL(req.url, origin);
   if (url.pathname === "/health") return send(200, { ok: true });
+  if (url.pathname.startsWith("/files/private/")) {
+    if (settings.fileDown) return send(503, { error: { code: "network_error" } });
+    if (settings.fileDelay) await new Promise((done) => setTimeout(done, settings.fileDelay));
+    if (settings.fileExpired) return send(403, { error: { code: "invalid_file_token" } });
+    res.writeHead(200, { "content-type": "application/pdf", "content-disposition": 'attachment; filename="sewing-guide.pdf"' });
+    return res.end(GUIDE);
+  }
   if (url.pathname.startsWith("/files/public/")) {
     res.writeHead(200, { "content-type": "image/png" });
     return res.end(PNG);
@@ -671,6 +764,15 @@ createServer(async (req, res) => {
   const path = decodeURIComponent(url.pathname.replace(/^\/api\/v1\/store\//, ""));
   const token = req.headers["x-ecom-cart-token"];
   const key = req.headers["idempotency-key"];
+  const download = path.match(/^digital_links\/([^/]+)$/);
+  if (download && (req.method === "HEAD" || req.method === "GET")) {
+    if (settings.linksDown) return send(503, { error: { code: "network_error", message: "", details: {}, fields: {} } });
+    const link = links.get(download[1]);
+    if (!link || !linkJson(link).authorizable) return send(403, { error: { code: "digital_link_unavailable", message: "", details: {}, fields: {} } });
+    if (req.method === "HEAD") return res.writeHead(200).end();
+    link.access_counter++;
+    return res.writeHead(302, { location: `${origin}/files/private/${link.id}.signed` }).end();
+  }
   if (req.method !== "GET" && !key) return send(400, { error: { code: "invalid_idempotency_key", message: "", details: {}, fields: {} } });
   const auth = path.startsWith("auth/");
   const bearer = req.headers.authorization?.replace(/^Bearer /, "");

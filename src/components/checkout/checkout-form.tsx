@@ -4,16 +4,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Cart, PaymentMethod, Requirement, SavedAddress } from "@ecom/sdk/types";
-import { addressLines, addressTitle, signInHref } from "@/lib/account";
+import { addressLines, addressTitle, pickupLines, signInHref } from "@/lib/account";
 import { DiscountCodes, type CodeWriter } from "@/components/cart/discount-codes";
 import { OrderLines } from "@/components/order/lines";
 import { OrderTotals } from "@/components/order/totals";
-import { Banner, Button, Field, Skeleton } from "@/components/ui";
+import { Banner, Button, Card, Field, Skeleton } from "@/components/ui";
 import { networkError } from "@/contexts/cart";
 import { cartMayDiffer } from "@/lib/checkout/codes";
 import { useStore } from "@/contexts/store";
 import { errorCopy, type Messages } from "@/i18n";
-import { placeOrder, reloadCheckout, saveCheckout, saveDelivery } from "@/lib/actions/checkout";
+import { loadPickupLocations, placeOrder, reloadCheckout, saveCheckout, saveDelivery, type PickupOption } from "@/lib/actions/checkout";
 import {
   ADDRESS_FIELDS,
   addressErrors,
@@ -21,7 +21,10 @@ import {
   cartValues,
   cleanAddress,
   deliveryChoice,
+  digitalOnly,
   emailValid,
+  hasDigital,
+  neededSections,
   offeredRates,
   SAVED_SECTIONS,
   sectionValid,
@@ -53,6 +56,7 @@ const AUTOCOMPLETE: Record<keyof AddressForm, string> = {
 
 const saves: Record<SavedSection, (cart: Cart, values: CheckoutValues) => Promise<ActionResult<Cart>>> = {
   email: (cart, v) => saveCheckout(cart.id, { email: v.email.trim() }),
+  pickup: (cart, v) => saveCheckout(cart.id, { preferred_stock_location_id: v.pickup || null }),
   address: (cart, v) => saveCheckout(cart.id, { shipping_address: addressPatch(v.address) }),
   delivery: (cart, v) => {
     const saved = cartValues(cart).delivery;
@@ -67,7 +71,7 @@ const calendarDate = (date: string, locale: string) =>
   new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
 
 const localSection: Partial<Record<CheckoutSection, SavedSection>> = { contact: "email", address: "address", delivery: "delivery" };
-const filledLocally = new Set(["email_required", "ship_address_required", "delivery_method_required", "delivery_unavailable"]);
+const filledLocally = new Set(["email_required", "ship_address_required", "delivery_method_required", "delivery_unavailable", "pickup_location_required"]);
 
 interface Failure {
   value: string;
@@ -93,8 +97,10 @@ export function CheckoutForm({
   paymentError,
   country,
   account,
+  pickupOffered = false,
 }: {
   account?: CheckoutAccount;
+  pickupOffered?: boolean;
   initial: Cart;
   /** Undefined when the methods could not be loaded. */
   paymentMethods?: PaymentMethod[];
@@ -117,9 +123,14 @@ export function CheckoutForm({
       email: account?.email ?? initial.email ?? "",
       address: saved ? cleanAddress(saved) : addressForm(initial, country),
       delivery: deliveryChoice(initial),
+      pickup: cartValues(initial).pickup,
     };
   });
   const draft = useRef<AddressForm | null>(null);
+  const [locations, setLocations] = useState<PickupOption[] | "loading" | "error">("loading");
+  const locationsRef = useRef<PickupOption[]>([]);
+  const lastPickup = useRef(values.pickup ?? "");
+  const loading = useRef(0);
   const [chosenMethod, setPayWith] = useState("");
   const payWith = chosenMethod || (paymentMethods?.length === 1 ? paymentMethods[0].id : "");
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -175,16 +186,22 @@ export function CheckoutForm({
         const section = unsaved.find((s) => {
           const value = sectionValue(s, now);
           if (!sectionValid(s, now) || tried.get(s) === value) return false;
-          // Rates belong to the saved address.
-          if (s === "delivery" && unsaved.includes("address")) return false;
+          // Rates belong to the saved address or pickup location.
+          if (s === "delivery" && (unsaved.includes("address") || unsaved.includes("pickup") || now.pickup === "")) return false;
+          if (s === "address" && unsaved.includes("pickup")) return false;
           return retry || failuresRef.current[s]?.value !== value;
         });
         if (!section) break;
         const value = sectionValue(section, now);
         tried.set(section, value);
         const saved = section === "address" ? book.find((a) => a.id === savedRef.current && sameAddress(now.address, a)) : undefined;
+        const spot = section === "pickup" && now.pickup ? locationsRef.current.find((l) => l.id === now.pickup) : undefined;
+        // Several pickup methods at one location stay a choice for the shopper.
+        const methodId = spot && (spot.methodIds.find((m) => m === cartRef.current.delivery_method_id) ?? (spot.methodIds.length === 1 ? spot.methodIds[0] : undefined));
         const result = await attempt(
-          saved ? saveCheckout(cartRef.current.id, { shipping_address_id: saved.id }) : saves[section](cartRef.current, now),
+          saved ? saveCheckout(cartRef.current.id, { shipping_address_id: saved.id })
+          : spot && methodId ? saveCheckout(cartRef.current.id, { preferred_stock_location_id: spot.id, delivery_method_id: methodId })
+          : saves[section](cartRef.current, now),
         );
         if (result.ok) {
           setCart(result.data);
@@ -206,6 +223,8 @@ export function CheckoutForm({
           break;
         } else {
           setFailure(section, { value, error: result.error });
+          // Stock only a pickup location holds cannot ship, so the pickup choice comes next.
+          if (section === "address" && result.error.code === "out_of_stock" && pickupOffered && valuesRef.current.pickup == null) chooseMode(true);
         }
       }
       setSaving((n) => n - 1);
@@ -252,7 +271,45 @@ export function CheckoutForm({
     void flush(false);
   };
 
-  const { email, address, delivery } = values;
+  const loadLocations = async () => {
+    const turn = ++loading.current;
+    setLocations("loading");
+    const result = await attempt(loadPickupLocations(initial.id));
+    if (turn !== loading.current) return;
+    if (!result.ok) return setLocations("error");
+    locationsRef.current = result.data;
+    setLocations(result.data);
+    const chosen = valuesRef.current.pickup;
+    if (chosen == null) return;
+    const kept = result.data.some((l) => l.id === chosen) ? chosen : result.data.length === 1 ? result.data[0].id : "";
+    if (kept !== chosen) {
+      lastPickup.current = kept;
+      edit({ pickup: kept });
+      void flush(false);
+    }
+  };
+
+  const chooseMode = (collect: boolean) => {
+    // A refused pickup switch leaves the saved address as it was.
+    if (!collect) setFailure("pickup");
+    edit({ pickup: collect ? lastPickup.current : null });
+    if (collect) void loadLocations();
+    void flush(false);
+  };
+
+  const chooseLocation = (id: string) => {
+    lastPickup.current = id;
+    edit({ pickup: id });
+    void flush(false);
+  };
+
+  useEffect(() => {
+    if (valuesRef.current.pickup != null && !digitalOnly(initial)) void loadLocations();
+  }, []);
+
+  const { email, address, delivery, pickup } = values;
+  const digital = digitalOnly(cart);
+  const collecting = !digital && pickup != null;
   const state = paymentState(cart.payments);
   const unknown = state === "unknown" || error?.code === "provider_outcome_unknown";
   const owed = !isZero(cart.amount_due);
@@ -278,8 +335,9 @@ export function CheckoutForm({
   }, [values]);
 
   const problems = cartProblems(cart);
-  const valid = SAVED_SECTIONS.every((s) => sectionValid(s, values));
-  const ready = valid && (!owed || Boolean(payWith)) && !problems.length && !cart.totals_stale && !coding && !stale && state !== "processing";
+  const valid = neededSections(cart, values).every((s) => sectionValid(s, values));
+  const located = !collecting || (resuming && Boolean(pickup) && pickup === cart.preferred_stock_location_id) || (Array.isArray(locations) && locations.some((l) => l.id === pickup));
+  const ready = valid && located && (!owed || Boolean(payWith)) && !problems.length && !cart.totals_stale && !coding && !stale && state !== "processing";
   const activeFailures = SAVED_SECTIONS.flatMap((s) => {
     const failure = failures[s];
     return failure && failure.value === sectionValue(s, values) ? [failure.error] : [];
@@ -291,8 +349,9 @@ export function CheckoutForm({
   const label = (r: Requirement) => t.requirements[r.code] ?? errorCopy(t, r.code);
   const missing: Partial<Record<CheckoutSection, string>> = {};
   if (!sectionValid("email", values)) missing.contact = t.requirements.email_required;
-  if (!sectionValid("address", values)) missing.address = t.requirements.ship_address_required;
-  if (!sectionValid("delivery", values)) missing.delivery = t.requirements.delivery_method_required;
+  if (!digital && !collecting && !sectionValid("address", values)) missing.address = t.requirements.ship_address_required;
+  if (collecting && !located) missing.delivery = t.requirements.pickup_location_required;
+  else if (!digital && !sectionValid("delivery", values)) missing.delivery = t.requirements.delivery_method_required;
   if (owed && !payWith) missing.payment = t.requirements.payment_required;
   const reported = error?.code === "checkout_incomplete" ? ((error.details.requirements as Requirement[] | undefined) ?? []) : [];
   for (const r of [...reported, ...openRequirements(cart)]) {
@@ -324,8 +383,8 @@ export function CheckoutForm({
     const shown = valuesRef.current;
     const current = cartRef.current;
     const ratesChanged = offeredRates(current) !== seenRates || sectionValue("delivery", shown) !== seenChoice;
-    if (ratesChanged && !failuresRef.current.address) return stop({ ...networkError, code: "cart_changed" });
-    if (!SAVED_SECTIONS.every((s) => sectionValid(s, shown)) || unsavedSections(current, shown).length) return stop();
+    if (ratesChanged && !failuresRef.current.address && !failuresRef.current.pickup) return stop({ ...networkError, code: "cart_changed" });
+    if (!neededSections(current, shown).every((s) => sectionValid(s, shown)) || unsavedSections(current, shown).length) return stop();
     if (toMinor(current.total) !== toMinor(seenTotal)) return stop({ ...networkError, code: "cart_changed" });
     const resuming = current.payments.some((p) => p.status === "pending" || p.status === "completed");
     if (!resuming && openRequirements(current).length) {
@@ -338,7 +397,7 @@ export function CheckoutForm({
         cartId: initial.id,
         expected: {
           email: shown.email.trim(),
-          shipping_address: addressPatch(shown.address),
+          ...(digitalOnly(current) ? {} : shown.pickup ? { pickup_location_id: shown.pickup } : { shipping_address: addressPatch(shown.address) }),
           delivery_rates: shown.delivery,
         },
         paymentMethodId: payWith || undefined,
@@ -367,10 +426,12 @@ export function CheckoutForm({
 
   const addressValid = sectionValid("address", values);
   const unsaved = unsavedSections(cart, values);
-  const addressPending = addressValid && unsaved.includes("address");
-  const addressFailed = addressPending && failures.address?.value === sectionValue("address", values);
+  const destination = collecting ? "pickup" : "address";
+  const placed = collecting ? Boolean(pickup) : addressValid;
+  const addressPending = placed && (unsaved.includes(destination) || unsaved.includes("pickup"));
+  const addressFailed = addressPending && (["pickup", destination] as SavedSection[]).some((s) => unsaved.includes(s) && failures[s]?.value === sectionValue(s, values));
   const deliveryPending =
-    addressValid && !addressPending && unsaved.includes("delivery") && sectionValid("delivery", values) &&
+    placed && !addressPending && unsaved.includes("delivery") && sectionValid("delivery", values) &&
     failures.delivery?.value !== sectionValue("delivery", values);
   const parcels = shipments(cart);
 
@@ -420,6 +481,50 @@ export function CheckoutForm({
               </div>
             )}
           </Section>
+          {digital && (
+            <Card>
+              <p>{t.checkout.digitalDelivery}</p>
+            </Card>
+          )}
+          {!digital && (pickupOffered || collecting) && (
+            <Section title={t.checkout.mode}>
+              <div className="flex flex-col gap-2">
+                <Choice name="delivery-mode" checked={!collecting} onSelect={() => chooseMode(false)} label={t.checkout.ship} />
+                <Choice name="delivery-mode" checked={collecting} onSelect={() => chooseMode(true)} label={t.checkout.collect} />
+              </div>
+            </Section>
+          )}
+          {collecting && (
+            <Section title={t.account.pickup} busy={locations === "loading" || (saving > 0 && addressPending && !addressFailed)}>
+              {locations === "loading" ? (
+                <div role="status" className="flex flex-col gap-2">
+                  <Skeleton className="h-16" />
+                  <p className="text-label text-muted">{t.checkout.loadingPickup}</p>
+                </div>
+              ) : locations === "error" ? (
+                <div className="flex flex-col gap-4">
+                  <Banner>{t.checkout.pickupError}</Banner>
+                  <Button className="self-start" onClick={() => void loadLocations()}>{t.checkout.retryPickup}</Button>
+                </div>
+              ) : locations.length ? (
+                <div className="flex flex-col gap-2">
+                  <p className="text-label text-muted">{t.checkout.pickupHelp}</p>
+                  {locations.map((l) => (
+                    <Choice key={l.id} name="pickup-location" checked={pickup === l.id} onSelect={() => chooseLocation(l.id)} label={l.name}>
+                      {pickupLines(l).length > 0 && <span className="text-label wrap-anywhere text-muted">{pickupLines(l).join(", ")}</span>}
+                      {l.pickup_instructions && <span className="text-label wrap-anywhere whitespace-pre-line text-muted">{l.pickup_instructions}</span>}
+                    </Choice>
+                  ))}
+                </div>
+              ) : (
+                <div role="status" className="flex flex-col gap-2">
+                  <p className="font-semibold">{t.empty.pickup[0]}</p>
+                  <p className="text-muted">{t.empty.pickup[1]}</p>
+                </div>
+              )}
+            </Section>
+          )}
+          {!digital && !collecting && (
           <Section title={t.checkout.address}>
             {account && !account.addresses && (
               <div className="mb-4">
@@ -468,9 +573,11 @@ export function CheckoutForm({
               </div>
             )}
           </Section>
+          )}
+          {!digital && (
           <Section title={t.checkout.delivery} busy={saving > 0 && ((addressPending && !addressFailed) || deliveryPending)}>
-            {!addressValid ? (
-              <p className="text-muted">{t.checkout.deliveryNeedsAddress}</p>
+            {!placed ? (
+              <p className="text-muted">{collecting ? t.checkout.deliveryNeedsPickup : t.checkout.deliveryNeedsAddress}</p>
             ) : addressFailed ? (
               <div className="flex flex-col gap-4">
                 <Banner>{t.checkout.deliveryError}</Banner>
@@ -522,11 +629,13 @@ export function CheckoutForm({
               </div>
             ) : (
               <div role="status" className="flex flex-col gap-2">
-                <p className="font-semibold">{t.empty.delivery[0]}</p>
-                <p className="text-muted">{t.empty.delivery[1]}</p>
+                <p className="font-semibold">{(collecting ? t.empty.pickupDelivery : t.empty.delivery)[0]}</p>
+                <p className="text-muted">{(collecting ? t.empty.pickupDelivery : t.empty.delivery)[1]}</p>
               </div>
             )}
+            {hasDigital(cart) && <p className="mt-4 text-label text-muted">{t.checkout.digitalDelivery}</p>}
           </Section>
+          )}
           <Section title={t.checkout.payment}>
             <div className="flex flex-col gap-4">
               {paymentError && <Banner>{t.payment[paymentError]}</Banner>}
