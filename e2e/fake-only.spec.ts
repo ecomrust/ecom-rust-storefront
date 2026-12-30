@@ -529,6 +529,37 @@ test("retries downloads whose file reads failed without spending another downloa
   expect(await used()).toBe(before.used + 1);
 });
 
+test("keeps Download file off during a slow download", async ({ page }) => {
+  const email = await newCustomer(page);
+  await page.goto(`${shop}/products/sewing-guide`);
+  await page.getByRole("button", { name: "Add to cart" }).click();
+  await page.getByRole("dialog", { name: "Cart" }).getByRole("link", { name: "Check out" }).click();
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await applyCode(page, "FREE");
+  await expect(page.getByText("Nothing to pay for this order.")).toBeVisible();
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible();
+  const link = await downloadLink(email);
+  await page.goto(link);
+  const before = (await control({ usedDownloads: true })) as unknown as { used: number };
+  const used = async () => ((await control({ usedDownloads: true })) as unknown as { used: number }).used;
+
+  await control({ fileDelay: 4500 });
+  try {
+    const button = page.getByRole("button", { name: /Download file|Starting download/ });
+    const pending = page.waitForEvent("download");
+    await button.click();
+    await expect(page.getByRole("button", { name: "Starting download" })).toBeDisabled();
+    await page.waitForTimeout(3200);
+    await expect(page.getByRole("button", { name: "Starting download" })).toBeDisabled();
+    await page.getByRole("button", { name: "Starting download" }).click({ force: true });
+    await pending;
+    expect(await used()).toBe(before.used + 1);
+  } finally {
+    await control({ fileDelay: 0 });
+  }
+});
+
 test("opens pickup when stock for shipping runs out", async ({ page }) => {
   await page.goto(`${shop}/products/pickup-mug`);
   await expect(page.getByText("In stock", { exact: true })).toBeVisible();

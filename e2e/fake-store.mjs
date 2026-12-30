@@ -686,6 +686,7 @@ function control(body) {
   if (body.pickupDown !== undefined) cart.pickupDown = body.pickupDown;
   if (body.linksDown !== undefined) settings.linksDown = body.linksDown;
   if (body.fileDown !== undefined) settings.fileDown = body.fileDown;
+  if (body.fileDelay !== undefined) settings.fileDelay = body.fileDelay;
   if (body.fileExpired !== undefined) settings.fileExpired = body.fileExpired;
   if (body.usedDownloads) return { used: linksOf(() => true).reduce((n, l) => n + l.access_counter, 0) };
   if (body.downloadToken) {
@@ -735,6 +736,7 @@ createServer(async (req, res) => {
   if (url.pathname === "/health") return send(200, { ok: true });
   if (url.pathname.startsWith("/files/private/")) {
     if (settings.fileDown) return send(503, { error: { code: "network_error" } });
+    if (settings.fileDelay) await new Promise((done) => setTimeout(done, settings.fileDelay));
     if (settings.fileExpired) return send(403, { error: { code: "invalid_file_token" } });
     res.writeHead(200, { "content-type": "application/pdf", "content-disposition": 'attachment; filename="sewing-guide.pdf"' });
     return res.end(GUIDE);
