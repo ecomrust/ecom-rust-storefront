@@ -5,9 +5,22 @@ test.skip(live, "needs the contract fake's controls");
 test("shows a gift card balance error", async ({ page }) => {
   const email = await newCustomer(page);
   await registerCustomer(page, email);
-  await control({ customer: email, balancesDown: true });
-  await page.goto(`${shop}/account/gift-cards`);
+  await control({ customer: email, cardsDown: true });
+  await page.getByRole("navigation", { name: "Account" }).getByRole("link", { name: "Gift cards and credit" }).click();
   await expect(page.getByText("Could not load your gift cards. Retry to see them.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No store credit yet" })).toBeVisible();
+  await expect(page.getByText("Could not load your store credit. Retry to see it.")).toHaveCount(0);
+  await expectNoOverflow(page);
+});
+
+test("shows a store credit balance error", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  await control({ customer: email, creditsDown: true });
+  await page.getByRole("navigation", { name: "Account" }).getByRole("link", { name: "Gift cards and credit" }).click();
+  await expect(page.getByText("Could not load your store credit. Retry to see it.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No gift cards on your account" })).toBeVisible();
+  await expect(page.getByText("Could not load your gift cards. Retry to see them.")).toHaveCount(0);
   await expectNoOverflow(page);
 });
 

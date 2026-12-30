@@ -510,12 +510,12 @@ const routes = [
   }],
   ["GET", /^customers\/me\/gift_cards$/, ({ customer }) => {
     const c = me(customer);
-    if (c.balancesDown) fail(503, "network_error");
+    if (c.balancesDown || c.cardsDown) fail(503, "network_error");
     return list(c.gift_cards ?? []);
   }],
   ["GET", /^customers\/me\/store_credits$/, ({ customer }) => {
     const c = me(customer);
-    if (c.balancesDown) fail(503, "network_error");
+    if (c.balancesDown || c.creditsDown) fail(503, "network_error");
     const left = c.credit ?? 0n;
     return list(left > 0n ? [{ id: c.id, currency: "USD", amount: decimal(left), amount_used: "0.00", amount_remaining: decimal(left), created_at: now() }] : []);
   }],
@@ -758,6 +758,8 @@ function control(body) {
   if (body.addressesDown !== undefined) customer.addressesDown = body.addressesDown;
   if (body.downloadsDown !== undefined) customer.downloadsDown = body.downloadsDown;
   if (body.balancesDown !== undefined) customer.balancesDown = body.balancesDown;
+  if (body.cardsDown !== undefined) customer.cardsDown = body.cardsDown;
+  if (body.creditsDown !== undefined) customer.creditsDown = body.creditsDown;
   if (body.storeCredit !== undefined) customer.credit = cents(String(body.storeCredit));
   if (body.giftCard) {
     customer.gift_cards = [...(customer.gift_cards ?? []), {

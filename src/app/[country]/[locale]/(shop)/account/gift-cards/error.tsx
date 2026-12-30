@@ -1,7 +1,9 @@
 "use client";
 
-import { AccountError } from "@/components/account/route-state";
+import ErrorView from "@/components/layout/error-view";
+import { useStore } from "@/contexts/store";
 
 export default function Error(props: { error: unknown; retry: () => void }) {
-  return <AccountError {...props} copy="giftCardsError" />;
+  const a = useStore().t.account;
+  return <ErrorView {...props} message={`${a.giftCardsError} ${a.storeCreditError}`} />;
 }
