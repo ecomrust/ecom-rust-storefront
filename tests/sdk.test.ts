@@ -39,6 +39,8 @@ describe("StoreClient", () => {
     expect(header(calls[0].init, "idempotency-key")).toBeTruthy();
     expect(header(calls[1].init, "idempotency-key")).toBe("once");
     expect(JSON.parse(calls[1].init.body as string)).toEqual({ expected_total: "10.00" });
+    await client.completeCart({ id: "c", token: "t", idempotencyKey: "due" }, "18.00", "10.00");
+    expect(JSON.parse(calls[2].init.body as string)).toEqual({ expected_total: "18.00", expected_amount_due: "10.00" });
   });
 
   it("sends the buyer address only when one is known", async () => {
@@ -82,7 +84,7 @@ describe("StoreClient", () => {
   it("creates, reads, and completes a payment session", async () => {
     const { client, calls } = recorder();
     const auth = { id: "c", token: "t", idempotencyKey: "k" };
-    await client.createPaymentSession(auth, "m", "https://shop.test/back");
+    await client.createPaymentSession(auth, "m", "https://shop.test/back", "10.00");
     await client.getPaymentSession(auth, "s");
     await client.completePaymentSession(auth, "s", { status: "ok" });
     expect(calls.map((c) => `${c.init.method} ${c.url.pathname}`)).toEqual([
@@ -90,7 +92,7 @@ describe("StoreClient", () => {
       "GET /api/v1/store/carts/c/payment_sessions/s",
       "POST /api/v1/store/carts/c/payment_sessions/s/complete",
     ]);
-    expect(JSON.parse(calls[0].init.body as string)).toEqual({ payment_method_id: "m", return_url: "https://shop.test/back" });
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ payment_method_id: "m", return_url: "https://shop.test/back", expected_amount_due: "10.00" });
     expect(JSON.parse(calls[2].init.body as string)).toEqual({ client_data: { status: "ok" } });
     expect(calls.every((c) => header(c.init, "x-ecom-cart-token") === "t")).toBe(true);
     expect(header(calls[2].init, "idempotency-key")).toBe("k");
@@ -281,6 +283,10 @@ describe("StoreClient", () => {
       client.getCustomerOrder(":id"),
       client.listPickupLocations(":id", auth),
       client.listDigitalLinks(),
+      client.applyStoreCredit(auth),
+      client.removeStoreCredit(auth),
+      client.listGiftCards(),
+      client.listStoreCredits(),
       client.checkDigitalLink(":token"),
       client.downloadDigitalLink(":token").catch(() => undefined),
     ]);

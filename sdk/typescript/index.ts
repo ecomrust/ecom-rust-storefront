@@ -216,13 +216,18 @@ export class StoreClient {
 
   listPaymentMethods = (auth: CartAuth) => this.#cart<T.List<T.PaymentMethod>>("GET", auth, "/payment_methods");
 
-  createPayment = (auth: CartAuth, paymentMethodId: string) =>
+  createPayment = (auth: CartAuth, paymentMethodId: string, expectedAmountDue?: T.Decimal) =>
     this.#cart<Omit<T.Payment, "outcome_unknown" | "payment_method">>("POST", auth, "/payments", {
       payment_method_id: paymentMethodId,
+      ...(expectedAmountDue === undefined ? {} : { expected_amount_due: expectedAmountDue }),
     });
 
-  createPaymentSession = (auth: CartAuth, paymentMethodId: string, returnUrl: string) =>
-    this.#cart<T.PaymentSession>("POST", auth, "/payment_sessions", { payment_method_id: paymentMethodId, return_url: returnUrl });
+  createPaymentSession = (auth: CartAuth, paymentMethodId: string, returnUrl: string, expectedAmountDue?: T.Decimal) =>
+    this.#cart<T.PaymentSession>("POST", auth, "/payment_sessions", {
+      payment_method_id: paymentMethodId,
+      return_url: returnUrl,
+      ...(expectedAmountDue === undefined ? {} : { expected_amount_due: expectedAmountDue }),
+    });
 
   getPaymentSession = (auth: CartAuth, sessionId: string) =>
     this.#cart<T.PaymentSession>("GET", auth, `/payment_sessions/${seg(sessionId)}`);
@@ -230,8 +235,15 @@ export class StoreClient {
   completePaymentSession = (auth: CartAuth, sessionId: string, clientData: Record<string, string>) =>
     this.#cart<T.PaymentSession>("POST", auth, `/payment_sessions/${seg(sessionId)}/complete`, { client_data: clientData });
 
-  completeCart = (auth: CartAuth, expectedTotal: T.Decimal) =>
-    this.#cart<T.Completed>("POST", auth, "/complete", { expected_total: expectedTotal });
+  completeCart = (auth: CartAuth, expectedTotal: T.Decimal, expectedAmountDue?: T.Decimal) =>
+    this.#cart<T.Completed>("POST", auth, "/complete", {
+      expected_total: expectedTotal,
+      ...(expectedAmountDue === undefined ? {} : { expected_amount_due: expectedAmountDue }),
+    });
+
+  applyStoreCredit = (auth: CartAuth) => this.#cart<T.Cart>("POST", auth, "/store_credits");
+
+  removeStoreCredit = (auth: CartAuth) => this.#cart<T.Cart>("DELETE", auth, "/store_credits");
 
   getOrder = (id: string, token: string, owner?: string) => this.request<T.Order>("GET", `/orders/${seg(id)}`, { token, owner });
 
@@ -273,6 +285,12 @@ export class StoreClient {
   getCustomerOrder = (id: string) => this.#me<T.Order>("GET", `/orders/${seg(id)}`);
 
   listDigitalLinks = () => this.#me<T.List<T.DigitalLink>>("GET", "/digital_links");
+
+  listGiftCards = (q: { cursor?: string; limit?: number } = {}) =>
+    this.#me<T.List<T.GiftCardBalance>>("GET", "/gift_cards", { query: { cursor: q.cursor, limit: q.limit?.toString() } });
+
+  listStoreCredits = (q: { cursor?: string; limit?: number } = {}) =>
+    this.#me<T.List<T.StoreCreditBalance>>("GET", "/store_credits", { query: { cursor: q.cursor, limit: q.limit?.toString() } });
 
   async #link(method: "HEAD" | "GET", token: string): Promise<Response> {
     const headers: Record<string, string> = { "x-ecom-api-key": this.#apiKey };

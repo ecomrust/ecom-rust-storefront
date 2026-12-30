@@ -133,6 +133,11 @@ const offered = (c) =>
 const chosen = (c) => offered(c).find((o) => o.method.id === c.delivery_method_id);
 const deliveryOf = (c) => cents(chosen(c)?.cost ?? "0.00");
 const settings = { tax_inclusive: false, fee: null, methods: null };
+const giftCards = {
+  gift10: { code: "gift10", amount: 1000n, remaining: 1000n },
+  giftfull: { code: "giftfull", amount: 10000n, remaining: 10000n },
+  giftexpired: { code: "giftexpired", amount: 1000n, remaining: 1000n, expired: true },
+};
 const coupons = {
   save10: { id: randomUUID(), name: "Save ten", percent: 10n },
   free: { id: randomUUID(), name: "Free order", percent: 100n },
@@ -157,7 +162,10 @@ function totalsOf(c) {
   const taxed = c.shipping_address?.country_code === "US" && c.shipping_address.state_code?.toUpperCase() === "TX";
   const tax = !taxed ? 0n : included ? (base + 5n) / 11n : (base + 5n) / 10n;
   const total = base + fee + (included ? 0n : tax);
-  const paid = c.payments.filter((p) => p.status === "pending" || p.status === "completed").reduce((n, p) => n + cents(p.amount), 0n);
+  const gift = c.gift?.amount ?? 0n;
+  const credit = c.credit ?? 0n;
+  const paid = c.payments.filter((p) => !p.store_credit && (p.status === "pending" || p.status === "completed")).reduce((n, p) => n + cents(p.amount), 0n);
+  const due = total - gift - credit - paid;
   return {
     item_total: decimal(items),
     delivery_total: decimal(delivery),
@@ -166,7 +174,9 @@ function totalsOf(c) {
     included_tax_total: decimal(included ? tax : 0n),
     additional_tax_total: decimal(included ? 0n : tax),
     total: decimal(total),
-    amount_due: decimal(total > paid ? total - paid : 0n),
+    amount_due: decimal(due > 0n ? due : 0n),
+    gift_card_total: decimal(gift),
+    store_credit_total: decimal(credit),
     discounts: applied.map((code) => ({ id: coupons[code].id, label: `Promotion (${coupons[code].name})`, amount: decimal(off(c, code)) })),
     fees: fee ? [{ id: c.fulfillmentId, label: "Handling", amount: decimal(fee) }] : [],
     tax_lines: tax ? [{ id: c.id, name: "Sales 10%", rate: "0.1", amount: decimal(tax), included }] : [],
@@ -205,7 +215,7 @@ function requirements(c) {
   if (physical(c) && !placed) need("address", "ship_address_required");
   if (physical(c) && placed && !offered(c).length) need("delivery", "delivery_unavailable");
   else if (physical(c) && !c.delivery_method_id) need("delivery", "delivery_method_required");
-  if (cents(totalOf(c)) > 0n && !c.payments.length) need("payment", "payment_required");
+  if (cents(totalsOf(c).amount_due) > 0n && !c.payments.some((p) => !p.store_credit)) need("payment", "payment_required");
   return out;
 }
 
@@ -230,7 +240,10 @@ function cartJson(c, token = null) {
     items: c.items.map(lineJson),
     payments: c.payments,
     fulfillments: fulfillments(c),
-    discount_codes: c.codes.map((code) => ({ code, status: off(c, code) > 0n ? "applied" : "pending" })),
+    discount_codes: [
+      ...c.codes.map((code) => ({ code, status: off(c, code) > 0n ? "applied" : "pending" })),
+      ...(c.gift ? [{ code: c.gift.code, status: "applied", kind: "gift_card" }] : []),
+    ],
   };
 }
 
@@ -270,10 +283,22 @@ const orderSummary = (order) => {
   return { id, number, status, payment_status, fulfillment_status, cart_id, email, currency, item_total, delivery_total, discount_total, additional_tax_total, total, total_quantity, completed_at, canceled_at, created_at };
 };
 
-function complete(c, expected) {
+function dueBefore(c) {
+  const totals = totalsOf(c);
+  return cents(totals.total) - cents(totals.gift_card_total) - cents(totals.store_credit_total);
+}
+
+function checkDue(c, body) {
+  if (body.expected_amount_due == null) return;
+  if (typeof body.expected_amount_due !== "string") fail(422, "validation_error");
+  if (cents(body.expected_amount_due) !== dueBefore(c)) fail(409, "cart_changed");
+}
+
+function complete(c, expected, request = {}) {
   if (c.order_id && orders.has(c.order_id)) return { kind: "order", order: orderJson(orders.get(c.order_id)) };
   if (c.payments.some((p) => p.outcome_unknown)) fail(409, "provider_outcome_unknown");
   if (expected !== totalOf(c)) fail(409, "cart_changed");
+  checkDue(c, request);
   const missing = requirements(c);
   if (missing.length) fail(422, "checkout_incomplete", { requirements: missing });
   const forced = outcomes.get(c.id);
@@ -356,9 +381,9 @@ function settle(s) {
   const c = carts.get(s.cart_id);
   if (s.status === "completed") return;
   if (s.provider === "paid") {
-    if (totalOf(c) !== s.amount || c.payments.length) return void (s.status = "canceled");
+    if (decimal(dueBefore(c)) !== s.amount || c.payments.some((p) => !p.store_credit)) return void (s.status = "canceled");
     s.status = "completed";
-    c.payments = [{ id: randomUUID(), payment_method_id: card.id, status: "completed", amount: s.amount, currency: "USD", outcome_unknown: false, payment_method: { id: card.id, name: card.name } }];
+    c.payments = [...c.payments.filter((p) => p.store_credit), { id: randomUUID(), payment_method_id: card.id, status: "completed", amount: s.amount, currency: "USD", outcome_unknown: false, payment_method: { id: card.id, name: card.name } }];
   } else if (s.provider === "processing") s.status = "processing";
   else if (s.provider === "expired") s.status = "canceled";
 }
@@ -420,7 +445,7 @@ const routes = [
     const email = String(body.email ?? "").trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+$/.test(email)) fail(422, "validation_error", {}, { email: ["email is invalid"] });
     if (byEmail(email)) fail(422, "validation_error", {}, { email: ["email is already used"] });
-    const c = { id: randomUUID(), email, password: body.password, first_name: body.first_name || null, last_name: body.last_name || null, addresses: [], billing: null, shipping: null };
+    const c = { id: randomUUID(), email, password: body.password, first_name: body.first_name || null, last_name: body.last_name || null, addresses: [], billing: null, shipping: null, credit: 0n, gift_cards: [] };
     customers.set(c.id, c);
     return [201, signIn(c)];
   }],
@@ -483,6 +508,17 @@ const routes = [
     const more = start + limit < all.length;
     return { data: page.map(orderSummary), meta: { next_cursor: more ? page.at(-1).id : null, has_more: more } };
   }],
+  ["GET", /^customers\/me\/gift_cards$/, ({ customer }) => {
+    const c = me(customer);
+    if (c.balancesDown) fail(503, "network_error");
+    return list(c.gift_cards ?? []);
+  }],
+  ["GET", /^customers\/me\/store_credits$/, ({ customer }) => {
+    const c = me(customer);
+    if (c.balancesDown) fail(503, "network_error");
+    const left = c.credit ?? 0n;
+    return list(left > 0n ? [{ id: c.id, currency: "USD", amount: decimal(left), amount_used: "0.00", amount_remaining: decimal(left), created_at: now() }] : []);
+  }],
   ["GET", /^customers\/me\/digital_links$/, ({ customer }) => {
     const c = me(customer);
     if (c.downloadsDown) fail(503, "network_error");
@@ -531,7 +567,7 @@ const routes = [
     return { ...productJson(p), variants: p.variants.map(variantJson), option_types: p.options, media };
   }],
   ["POST", /^carts$/, () => {
-    const c = { id: randomUUID(), token: randomUUID(), email: null, delivery_method_id: null, shipping_address: null, completed_at: null, order_id: null, items: [], payments: [], codes: [],
+    const c = { id: randomUUID(), token: randomUUID(), email: null, delivery_method_id: null, shipping_address: null, completed_at: null, order_id: null, items: [], payments: [], codes: [], gift: null, credit: 0n,
       preferred_stock_location_id: null, downloadId: randomUUID(),
       fulfillmentId: randomUUID(), rateIds: Object.fromEntries([delivery, express, pickup, downloads].map((m) => [m.id, randomUUID()])) };
     carts.set(c.id, c);
@@ -579,6 +615,18 @@ const routes = [
   ["POST", /^carts\/([^/]+)\/discount_codes$/, ({ params: [id], token, body }) => {
     const c = editable(cartFor(id, token));
     const code = String(body.code ?? "").trim().toLowerCase();
+    const gift = Object.hasOwn(giftCards, code) ? giftCards[code] : undefined;
+    if (gift) {
+      if (c.credit) fail(422, "gift_card_using_store_credit");
+      if (c.gift) fail(422, "gift_card_already_applied");
+      if (gift.expired) fail(422, "gift_card_expired");
+      if (gift.remaining <= 0n) fail(422, "gift_card_no_amount_remaining");
+      const total = cents(totalOf(c));
+      const amount = gift.remaining < total ? gift.remaining : total;
+      c.gift = { code, amount };
+      c.payments = [{ id: randomUUID(), payment_method_id: "store_credit", status: "checkout", amount: decimal(amount), currency: "USD", store_credit: true, outcome_unknown: false, payment_method: { id: "store_credit", name: "Store credit" } }, ...c.payments.filter((p) => !p.store_credit)];
+      return afterCode(c);
+    }
     const coupon = Object.hasOwn(coupons, code) ? coupons[code] : fail(422, "coupon_code_not_found");
     if (c.codes.includes(code)) fail(422, "coupon_code_already_applied");
     if (coupon.expired) fail(422, "coupon_code_expired");
@@ -588,8 +636,30 @@ const routes = [
   }],
   ["DELETE", /^carts\/([^/]+)\/discount_codes\/(.+)$/, ({ params: [id, code], token }) => {
     const c = editable(cartFor(id, token));
-    c.codes = c.codes.filter((other) => other !== code.trim().toLowerCase());
+    const key = code.trim().toLowerCase();
+    if (c.gift?.code === key) {
+      c.gift = null;
+      c.payments = c.payments.filter((p) => !p.store_credit);
+    } else c.codes = c.codes.filter((other) => other !== key);
     return afterCode(c);
+  }],
+  ["POST", /^carts\/([^/]+)\/store_credits$/, ({ params: [id], token, customer }) => {
+    const c = editable(cartFor(id, token));
+    const owner = me(customer);
+    if (c.customer_id && c.customer_id !== owner.id) fail(404, "not_found");
+    if (c.gift) fail(422, "store_credit_using_gift_card");
+    const left = owner.credit ?? 0n;
+    if (left <= 0n) fail(422, "no_store_credit");
+    const due = dueBefore({ ...c, credit: 0n });
+    c.credit = left < due ? left : due;
+    c.customer_id = owner.id;
+    return cartJson(c);
+  }],
+  ["DELETE", /^carts\/([^/]+)\/store_credits$/, ({ params: [id], token, customer }) => {
+    const c = editable(cartFor(id, token));
+    me(customer);
+    c.credit = 0n;
+    return cartJson(c);
   }],
   ["POST", /^carts\/([^/]+)\/items$/, ({ params: [id], token, body }) => {
     const c = editable(cartFor(id, token));
@@ -616,14 +686,16 @@ const routes = [
   }],
   ["POST", /^carts\/([^/]+)\/payment_sessions$/, ({ params: [id], token, body }) => {
     const c = editable(cartFor(id, token));
+    checkDue(c, body);
     if (body.payment_method_id !== card.id) fail(422, "sessions_unsupported");
     if (c.providerDown) fail(503, "provider_unavailable");
     if (!URL.canParse(body.return_url)) fail(422, "invalid_return_url");
     if (requirements(c).some((r) => r.code !== "payment_required")) fail(422, "checkout_incomplete");
+    const due = totalsOf(c).amount_due;
     const open = [...sessions.values()].find((s) => s.cart_id === c.id && ["pending", "processing"].includes(s.status));
-    if (open && open.amount === totalOf(c) && open.return_url === body.return_url) return [201, sessionJson(open)];
+    if (open && open.amount === due && open.return_url === body.return_url) return [201, sessionJson(open)];
     if (open) open.status = "expired";
-    const s = { id: randomUUID(), status: "pending", amount: totalOf(c), currency: "USD", payment_method_id: card.id, cart_id: c.id,
+    const s = { id: randomUUID(), status: "pending", amount: due, currency: "USD", payment_method_id: card.id, cart_id: c.id,
       external_id: `cs_${randomUUID()}`, client_data: {}, expires_at: null, failure_kind: null, return_url: body.return_url, provider: "open" };
     s.client_data.redirect_url = `${origin}/pay/${s.id}`;
     sessions.set(s.id, s);
@@ -638,15 +710,17 @@ const routes = [
   }],
   ["POST", /^carts\/([^/]+)\/payments$/, ({ params: [id], token, body }) => {
     const c = editable(cartFor(id, token));
-    if (body.payment_method_id !== payLater.id || cents(totalOf(c)) <= 0n) fail(422, "validation_error");
-    const payment = { id: randomUUID(), payment_method_id: payLater.id, status: "checkout", amount: totalOf(c), currency: "USD" };
-    c.payments = [{ ...payment, outcome_unknown: false, payment_method: { id: payLater.id, name: payLater.name } }];
+    checkDue(c, body);
+    const due = totalsOf(c).amount_due;
+    if (body.payment_method_id !== payLater.id || cents(due) <= 0n) fail(422, "validation_error");
+    const payment = { id: randomUUID(), payment_method_id: payLater.id, status: "checkout", amount: due, currency: "USD" };
+    c.payments = [...c.payments.filter((p) => p.store_credit), { ...payment, outcome_unknown: false, payment_method: { id: payLater.id, name: payLater.name } }];
     return [201, payment];
   }],
   ["POST", /^carts\/([^/]+)\/complete$/, ({ params: [id], token, body }) => {
     const c = cartFor(id, token);
     if (!c.completed_at && c.items.some((l) => l.quantity > findVariant(l.variant_id).v.stock)) fail(422, "out_of_stock");
-    return complete(c, body.expected_total);
+    return complete(c, body.expected_total, body);
   }],
   ["GET", /^orders\/([^/]+)$/, ({ params: [id], token }) => orderJson(orderFor(id, token))],
   ["POST", /^orders\/([^/]+)\/cancel$/, ({ params: [id], token }) => {
@@ -683,6 +757,14 @@ function control(body) {
   if (body.customerDown !== undefined) customer.down = body.customerDown;
   if (body.addressesDown !== undefined) customer.addressesDown = body.addressesDown;
   if (body.downloadsDown !== undefined) customer.downloadsDown = body.downloadsDown;
+  if (body.balancesDown !== undefined) customer.balancesDown = body.balancesDown;
+  if (body.storeCredit !== undefined) customer.credit = cents(String(body.storeCredit));
+  if (body.giftCard) {
+    customer.gift_cards = [...(customer.gift_cards ?? []), {
+      id: randomUUID(), code: body.giftCard, status: "active", currency: "USD", amount: "10.00",
+      amount_used: "0.00", amount_remaining: "10.00", expires_at: null, expired: false,
+    }];
+  }
   if (body.pickupDown !== undefined) cart.pickupDown = body.pickupDown;
   if (body.linksDown !== undefined) settings.linksDown = body.linksDown;
   if (body.fileDown !== undefined) settings.fileDown = body.fileDown;

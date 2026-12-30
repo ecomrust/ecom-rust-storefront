@@ -183,6 +183,28 @@ export interface Totals {
 export interface DiscountCode {
   code: string;
   status: "applied" | "pending";
+  kind?: "coupon" | "gift_card";
+}
+
+export interface GiftCardBalance {
+  id: string;
+  code: string;
+  status: string;
+  currency: string;
+  amount: Decimal;
+  amount_used: Decimal;
+  amount_remaining: Decimal;
+  expires_at: string | null;
+  expired: boolean;
+}
+
+export interface StoreCreditBalance {
+  id: string;
+  currency: string;
+  amount: Decimal;
+  amount_used: Decimal;
+  amount_remaining: Decimal;
+  created_at: string;
 }
 
 export interface Cart extends Totals {
