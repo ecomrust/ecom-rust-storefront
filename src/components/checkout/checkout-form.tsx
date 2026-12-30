@@ -37,7 +37,8 @@ import {
   type SavedSection,
 } from "@/lib/checkout/input";
 import { cartProblems, isHosted, openRequirements, paymentState, sectionFor, type CheckoutSection } from "@/lib/checkout/requirements";
-import { formatMoney, isZero, toMinor } from "@/lib/utils/money";
+import { amountDueBeforePayment, formatMoney, isZero, toMinor } from "@/lib/utils/money";
+import { applyStoreCredit, removeStoreCredit } from "@/lib/actions/checkout";
 import type { ActionError, ActionResult } from "@/types/action";
 
 const attempt = <T,>(call: Promise<ActionResult<T>>): Promise<ActionResult<T>> =>
@@ -89,6 +90,8 @@ export interface CheckoutAccount {
   email: string;
   /** Undefined when the saved addresses could not be loaded. */
   addresses?: SavedAddress[];
+  /** Remaining store credit in the cart currency. Undefined when the balance could not be loaded. */
+  storeCredit?: string;
 }
 
 export function CheckoutForm({
@@ -402,6 +405,7 @@ export function CheckoutForm({
         },
         paymentMethodId: payWith || undefined,
         expectedTotal: current.total,
+        expectedAmountDue: amountDueBeforePayment(current),
         submissionKey: submission.current,
       }),
     );
@@ -708,6 +712,7 @@ export function CheckoutForm({
                   <Banner key={code}>
                     {errorCopy(t, code)}
                     {code === "cart_changed" && ` ${t.totals.total}: ${formatMoney(cart.total, cart.currency, locale)}`}{" "}
+                    {code === "insufficient_store_credit" && ` ${t.totals.amount_due}: ${formatMoney(cart.amount_due, cart.currency, locale)}`}{" "}
                     {["out_of_stock", "not_orderable"].includes(code) && <CartLink base={base} t={t} />}
                   </Banner>
                 ))
@@ -727,6 +732,14 @@ export function CheckoutForm({
         <h2>{t.cart.summary}</h2>
         <OrderLines lines={cart.items} currency={cart.currency} locale={locale} base={base} />
         <DiscountCodes cart={cart} write={changeCode} disabled={unknown || placing || state === "processing"} />
+        {account && isZero(cart.gift_card_total || "0") && !cart.discount_codes.some((c) => c.kind === "gift_card") && (account.storeCredit === undefined || !isZero(account.storeCredit) || !isZero(cart.store_credit_total || "0")) && (
+          <StoreCreditToggle
+            cart={cart}
+            available={account.storeCredit}
+            write={changeCode}
+            disabled={unknown || placing || coding || state === "processing"}
+          />
+        )}
         {cart.totals_stale ? <p className="text-muted">{t.totals.updating}</p> : <OrderTotals totals={cart} locale={locale} t={t} updating={coding} />}
         {stale && <Banner>{t.totals.error}</Banner>}
       </aside>
@@ -765,5 +778,47 @@ function Choice({ name, checked, error, onSelect, label, children }: { name: str
         )}
       </span>
     </label>
+  );
+}
+
+function StoreCreditToggle({ cart, available, write, disabled }: { cart: Cart; available?: string; write: CodeWriter; disabled?: boolean }) {
+  const { locale, t } = useStore();
+  const applied = !isZero(cart.store_credit_total || "0");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const running = useRef(false);
+
+  async function toggle(on: boolean) {
+    if (running.current || disabled) return;
+    running.current = true;
+    setBusy(true);
+    setError(undefined);
+    const result = await write(() => (on ? applyStoreCredit : removeStoreCredit)(cart.id));
+    running.current = false;
+    setBusy(false);
+    if (!result.ok) setError(t.checkout.storeCreditError);
+  }
+
+  if (available !== undefined && isZero(available) && !applied) {
+    return <p className="text-label text-muted">{t.checkout.storeCreditNone}</p>;
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <label className="flex min-h-11 items-center gap-3">
+        <input
+          type="checkbox"
+          checked={applied}
+          disabled={disabled || busy || available === undefined}
+          onChange={(event) => void toggle(event.target.checked)}
+        />
+        <span>{busy ? t.checkout.storeCreditApplying : t.checkout.storeCredit}</span>
+      </label>
+      {available !== undefined && (
+        <p className="text-label text-muted">{t.checkout.storeCreditBalance(formatMoney(available, cart.currency, locale))}</p>
+      )}
+      {available === undefined && <Banner>{t.checkout.storeCreditError}</Banner>}
+      {error && <Banner>{error}</Banner>}
+    </div>
   );
 }

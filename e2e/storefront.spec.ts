@@ -168,6 +168,41 @@ test("charges the delivery rate the shopper chooses", async ({ page }) => {
   expect(order.delivery_total).toMatch(/^9\.50*$/);
 });
 
+test("pays with a gift card and shows the remaining amount due", async ({ page }, info) => {
+  test.skip(!deliveryFixture, "needs the seeded gift cards");
+  await addFirstProduct(page);
+  await page.goto(`${shop}/cart`);
+  await applyCode(page, "no-such-gift");
+  await expect(page.getByText("We could not find that code. Check the spelling and try again.")).toBeVisible();
+  await applyCode(page, live ? (info.project.name === "mobile" ? "GIFTM10" : "GIFTD10") : "GIFT10");
+  const summary = page.getByRole("main").getByRole("complementary", { name: "Order summary" });
+  await expect(summary.getByText("Gift card applied")).toBeVisible();
+  await expect(summary.getByText("Amount due")).toBeVisible();
+  await expectNoOverflow(page);
+  await openCheckout(page);
+  await fillCheckout(page);
+  await choosePayLater(page);
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByRole("main").getByText("Gift card applied")).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Gift card/ })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Store credit/ })).toHaveCount(0);
+});
+
+test("covers an order with a gift card and places it with nothing to pay", async ({ page }) => {
+  test.skip(!deliveryFixture, "needs the seeded gift cards");
+  await addFirstProduct(page);
+  await openCheckout(page);
+  await fillCheckout(page);
+  await applyCode(page, "GIFTFULL");
+  await expect(page.getByText("Nothing to pay for this order.")).toBeVisible();
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByRole("main").getByText("Gift card applied")).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Gift card/ })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Store credit/ })).toHaveCount(0);
+});
+
 test("applies and removes coupon codes and shows totals that add up", async ({ page }) => {
   test.skip(!deliveryFixture, "needs the seeded coupons and tax");
   const { drawer } = await addFirstProduct(page);

@@ -26,6 +26,7 @@ const input = {
   expected: { email: "a@b.co", shipping_address, delivery_rates: { [shipmentId]: deliveryId } },
   paymentMethodId: methodId,
   expectedTotal: "10.00",
+  expectedAmountDue: "10.00",
   submissionKey,
 };
 
@@ -93,14 +94,14 @@ describe("placeOrder", () => {
   it("pays and completes with keys derived from the submission", async () => {
     const api = fakeApi();
     expect(await placeOrder(input)).toEqual({ ok: true, data: { orderId } });
-    expect(api.createPayment).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: `${submissionKey}:payment` }), methodId);
+    expect(api.createPayment).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: `${submissionKey}:payment` }), methodId, "10.00");
     expect(api.completeCart.mock.calls[0][0].idempotencyKey).toBe(`${submissionKey}:complete:0`);
     expect(state.placed).toEqual([{ cart_id: cartId, id: orderId, token: "t" }]);
   });
 
   it("completes a cart with nothing due without a payment", async () => {
     const api = fakeApi({ total: "0.00", amount_due: "0.00", requirements: [] });
-    expect(await placeOrder({ ...input, paymentMethodId: undefined, expectedTotal: "0.00" })).toEqual({ ok: true, data: { orderId } });
+    expect(await placeOrder({ ...input, paymentMethodId: undefined, expectedTotal: "0.00", expectedAmountDue: "0.00" })).toEqual({ ok: true, data: { orderId } });
     expect(api.createPayment).not.toHaveBeenCalled();
     expect(api.completeCart).toHaveBeenCalledOnce();
   });
@@ -152,7 +153,7 @@ describe("hosted payment", () => {
     const api = hostedApi();
     expect(await placeOrder(input)).toEqual({ ok: true, data: { redirectUrl: "https://pay.test/s" } });
     expect(api.createPaymentSession).toHaveBeenCalledWith(
-      expect.objectContaining({ idempotencyKey: `${submissionKey}:session` }), methodId, `https://shop.test/us/en/confirm-payment/${cartId}`,
+      expect.objectContaining({ idempotencyKey: `${submissionKey}:session` }), methodId, `https://shop.test/us/en/confirm-payment/${cartId}`, "10.00",
     );
     expect(state.payment).toEqual({ cart_id: cartId, session_id: sessionId, key: submissionKey });
     expect(api.createPayment).not.toHaveBeenCalled();
@@ -224,7 +225,7 @@ describe("confirmPayment", () => {
     const api = paid();
     expect(await confirmPayment(back)).toEqual({ ok: true, data: { state: "placed", orderId } });
     expect(api.completePaymentSession).toHaveBeenCalledWith(expect.anything(), sessionId, { status: "ok" });
-    expect(api.completeCart).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: `${submissionKey}:complete:0` }), "10.00");
+    expect(api.completeCart).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: `${submissionKey}:complete:0` }), "10.00", "10.00");
     expect(await confirmPayment(back)).toEqual({ ok: true, data: { state: "placed", orderId } });
     expect(api.completeCart).toHaveBeenCalledOnce();
   });
@@ -270,6 +271,27 @@ describe("confirmPayment", () => {
       expect(api.completePaymentSession.mock.calls.map((call) => call[1])).toEqual([other, sessionId]);
       expect(api.completeCart.mock.calls[0][0].idempotencyKey).toBe(`${submissionKey}:complete:0`);
     }
+  });
+
+  it("completes a paid session with the amount due from before payment", async () => {
+    const api = paid();
+    api.getCart.mockResolvedValue({
+      id: cartId, email: "a@b.co", shipping_address: { id: "x", ...shipping_address }, fulfillments: [shipment(deliveryId)],
+      total: "18.00", amount_due: "0.00", gift_card_total: "8.00", store_credit_total: "0.00", completed_at: null, order_id: null,
+      payments: [{ status: "completed", amount: "10.00" }], requirements: [],
+    } as never);
+    api.completePaymentSession.mockResolvedValue(session({ status: "completed", amount: "10.00" }));
+    expect(await confirmPayment(back)).toEqual({ ok: true, data: { state: "placed", orderId } });
+    expect(api.completeCart).toHaveBeenCalledWith(expect.anything(), "18.00", "10.00");
+  });
+
+  it("still takes a payment when a gift card payment does not cover the amount due", async () => {
+    const api = fakeApi({
+      total: "18.00", amount_due: "10.00", gift_card_total: "8.00", store_credit_total: "0.00",
+      payments: [{ status: "checkout", amount: "8.00" }],
+    });
+    expect(await placeOrder({ ...input, expectedTotal: "18.00", expectedAmountDue: "10.00" })).toEqual({ ok: true, data: { orderId } });
+    expect(api.createPayment).toHaveBeenCalledWith(expect.anything(), methodId, "10.00");
   });
 
   it("reports a returned payment and an unknown outcome", async () => {

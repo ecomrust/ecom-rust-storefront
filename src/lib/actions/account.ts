@@ -112,7 +112,8 @@ export async function saveAddress(addressId: string | null, input: AddressInput,
     const parsed = savedAddress.safeParse(input);
     if (!parsed.success || !id.safeParse(key).success || (addressId !== null && !id.safeParse(addressId).success)) return fail("validation_error");
     const { is_default, ...fields } = parsed.data;
-    const body = { ...fields, is_default_billing: is_default, is_default_shipping: is_default };
+    // A copy of the current default must not send false flags, or the kernel clears that default.
+    const body = addressId || is_default ? { ...fields, is_default_billing: is_default, is_default_shipping: is_default } : fields;
     const api = storeClient();
     const saved = addressId ? await api.updateAddress(addressId, body) : await api.createAddress(body, key);
     revalidate();

@@ -5,6 +5,7 @@ import { AccountShell } from "@/components/account/shell";
 import { DownloadList } from "@/components/downloads/download-list";
 import { OrderLines } from "@/components/order/lines";
 import { PickupLocationText } from "@/components/order/pickup-location";
+import { paymentLabel } from "@/components/order/payment-label";
 import { OrderTotals } from "@/components/order/totals";
 import { Card, Money } from "@/components/ui";
 import { messagesFor } from "@/i18n";
@@ -108,7 +109,7 @@ export default async function AccountOrder({ params }: { params: Promise<Region 
               {order.payments.map((payment) => (
                 <li key={payment.id} className="flex flex-wrap items-center justify-between gap-2">
                   <span className="flex min-w-0 flex-wrap items-center gap-2 wrap-anywhere">
-                    {payment.payment_method.name}
+                    {paymentLabel(order, payment, t.order.giftCard)}
                     <StatusBadge status={payment.outcome_unknown ? "outcome_unknown" : payment.status} />
                   </span>
                   <Money>{formatMoney(payment.amount, payment.currency, locale)}</Money>

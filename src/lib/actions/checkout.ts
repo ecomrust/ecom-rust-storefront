@@ -13,7 +13,7 @@ import { getConfig } from "@/lib/config";
 import { cleanAddress, digitalOnly, emailValid, sectionValid, unsavedSections } from "@/lib/checkout/input";
 import { purchaseToken, toClientCart, withoutDownloads } from "@/lib/data/cart";
 import { UUID } from "@/lib/utils/ids";
-import { toMinor } from "@/lib/utils/money";
+import { amountDueBeforePayment, toMinor } from "@/lib/utils/money";
 import type { ActionResult } from "@/types/action";
 
 const id = z.string().regex(UUID);
@@ -136,6 +136,24 @@ export async function removeDiscountCode(cartId: string, code: string): Promise<
   return changeCode(cartId, code, false);
 }
 
+async function changeStoreCredit(cartId: string, apply: boolean): Promise<ActionResult<Cart>> {
+  return run(async () => {
+    if (!id.safeParse(cartId).success) return fail("validation_error");
+    const cart = await ownCart(cartId);
+    if (!cart) return fail("cart_mismatch");
+    const api = storeClient();
+    return cartAction(() => (apply ? api.applyStoreCredit(cart) : api.removeStoreCredit(cart)));
+  });
+}
+
+export async function applyStoreCredit(cartId: string): Promise<ActionResult<Cart>> {
+  return changeStoreCredit(cartId, true);
+}
+
+export async function removeStoreCredit(cartId: string): Promise<ActionResult<Cart>> {
+  return changeStoreCredit(cartId, false);
+}
+
 export async function reloadCheckout(cartId: string): Promise<ActionResult<Cart>> {
   return run(async () => {
     const cart = await ownCart(cartId);
@@ -155,10 +173,18 @@ const placement = z.strictObject({
   }),
   paymentMethodId: id.optional(),
   expectedTotal: z.string().regex(/^\d+(\.\d+)?$/),
+  expectedAmountDue: z.string().regex(/^\d+(\.\d+)?$/),
   submissionKey: id,
 });
 
-const settled = (cart: Cart) => cart.payments.find((p) => p.status === "pending" || p.status === "completed");
+/** Payments cover the amount due. The first payment row alone is not coverage. */
+const settled = (cart: Cart) => {
+  const due = toMinor(amountDueBeforePayment(cart));
+  const taken = cart.payments
+    .filter((p) => p.status === "pending" || p.status === "completed")
+    .reduce((sum, p) => sum + toMinor(p.amount), 0n);
+  return due === 0n || taken >= due;
+};
 
 export type Placed = { orderId: string } | { redirectUrl: string };
 
@@ -170,13 +196,14 @@ async function record(cookie: CartCookie, orderId: string) {
   return orderId;
 }
 
-async function completeOnce(cookie: CartCookie, key: string, expectedTotal: string) {
+async function completeOnce(cookie: CartCookie, key: string, expectedTotal: string, expectedAmountDue: string) {
   // The kernel stores a 4xx under its key, so each retry of a busy completion needs a fresh one.
   for (let attempt = 0; ; attempt++) {
     try {
       const { order } = await storeClient().completeCart(
         { ...cookie, idempotencyKey: `${key}:complete:${attempt}` },
         expectedTotal,
+        expectedAmountDue,
       );
       return await record(cookie, order.id);
     } catch (error) {
@@ -208,14 +235,15 @@ async function paying(cookie: CartCookie, key: string): Promise<boolean> {
   }
 }
 
-async function openSession(cookie: CartCookie, methodId: string, expectedTotal: string, key: string): Promise<ActionResult<Placed>> {
+async function openSession(cookie: CartCookie, methodId: string, expectedAmountDue: string, key: string): Promise<ActionResult<Placed>> {
   const { siteUrl, devPaymentOrigin } = getConfig();
   const session = await storeClient().createPaymentSession(
     { ...cookie, idempotencyKey: `${key}:session` },
     methodId,
     `${siteUrl}${confirmPath(cookie.id)}`,
+    expectedAmountDue,
   );
-  if (toMinor(session.amount) !== toMinor(expectedTotal)) return fail("cart_changed");
+  if (toMinor(session.amount) !== toMinor(expectedAmountDue)) return fail("cart_changed");
   if (session.status === "processing" || session.status === "completed") {
     await writePayment({ cart_id: cookie.id, session_id: session.id, key, owner: cookie.owner });
     return { ok: true, data: { redirectUrl: confirmPath(cookie.id) } };
@@ -230,7 +258,7 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
   return run(async () => {
     const parsed = placement.safeParse(input);
     if (!parsed.success) return fail("validation_error");
-    const { cartId, expected, paymentMethodId, expectedTotal, submissionKey } = parsed.data;
+    const { cartId, expected, paymentMethodId, expectedTotal, expectedAmountDue, submissionKey } = parsed.data;
 
     // A repeated submission opens the order it already placed.
     const placed = (await readPlaced()).find((entry) => entry.cart_id === cartId);
@@ -262,6 +290,8 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
         details: { requirements: [{ code: "delivery_method_required", step: "delivery" }] },
       });
       if (toMinor(cart.total) !== toMinor(expectedTotal)) return fail("cart_changed");
+      // After a payment is taken the cart shows amount_due 0.00; the shopper saw the amount before paying.
+      if (toMinor(amountDueBeforePayment(cart)) !== toMinor(expectedAmountDue)) return fail("cart_changed");
       const open = openRequirements(cart);
       if (open.length) return fail("checkout_incomplete", "checkout_incomplete", { details: { requirements: open } });
       if (toMinor(cart.amount_due) > 0n) {
@@ -273,12 +303,13 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
         if (!method) return fail("checkout_incomplete", "checkout_incomplete", {
           details: { requirements: [{ code: "payment_method_unavailable", step: "payment" }] },
         });
-        if (isHosted(method)) return openSession(cookie, method.id, expectedTotal, submissionKey);
-        await api.createPayment({ ...cookie, idempotencyKey: `${submissionKey}:payment` }, paymentMethodId);
+        if (isHosted(method)) return openSession(cookie, method.id, expectedAmountDue, submissionKey);
+        await api.createPayment({ ...cookie, idempotencyKey: `${submissionKey}:payment` }, paymentMethodId, expectedAmountDue);
       }
     }
 
-    return done(await completeOnce(cookie, submissionKey, expectedTotal));
+    if (toMinor(amountDueBeforePayment(cart)) !== toMinor(expectedAmountDue)) return fail("cart_changed");
+    return done(await completeOnce(cookie, submissionKey, expectedTotal, expectedAmountDue));
   });
 }
 
@@ -357,7 +388,9 @@ async function confirmSession(cookie: CartCookie, sessionId: string, clientData:
   }
 
   try {
-    return { state: "placed", orderId: await completeOnce(cookie, key, session.amount) };
+    // The paid cart now shows amount_due 0.00. Complete with the cart total and the amount due from before payment.
+    const cart = await api.getCart(cookie);
+    return { state: "placed", orderId: await completeOnce(cookie, key, cart.total, amountDueBeforePayment(cart)) };
   } catch (error) {
     if (codeOf(error) === "provider_outcome_unknown") return { state: "unknown" };
     const now = await api.getCart(cookie);

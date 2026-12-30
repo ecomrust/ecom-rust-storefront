@@ -2,6 +2,41 @@ import { downloadLink, newCustomer, registerCustomer, choosePayLater, cartToken,
 
 test.skip(live, "needs the contract fake's controls");
 
+test("shows a gift card balance error", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  await control({ customer: email, cardsDown: true });
+  await page.getByRole("navigation", { name: "Account" }).getByRole("link", { name: "Gift cards and credit" }).click();
+  await expect(page.getByText("Could not load your gift cards. Retry to see them.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No store credit yet" })).toBeVisible();
+  await expect(page.getByText("Could not load your store credit. Retry to see it.")).toHaveCount(0);
+  await expectNoOverflow(page);
+});
+
+test("keeps the account overview when store credit fails to load", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  await control({ customer: email, storeCredit: "15.00", creditsDown: true });
+  await page.goto(`${shop}/account`);
+  await expect(page.getByText(email)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No recent orders" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Default address" })).toBeVisible();
+  await expect(page.getByText("Could not load your store credit. Retry to see it.")).toBeVisible();
+  await expect(page.getByText("Could not load your account. Retry, or sign in again.")).toHaveCount(0);
+  await expectNoOverflow(page);
+});
+
+test("shows a store credit balance error", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  await control({ customer: email, creditsDown: true });
+  await page.getByRole("navigation", { name: "Account" }).getByRole("link", { name: "Gift cards and credit" }).click();
+  await expect(page.getByText("Could not load your store credit. Retry to see it.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No gift cards on your account" })).toBeVisible();
+  await expect(page.getByText("Could not load your gift cards. Retry to see them.")).toHaveCount(0);
+  await expectNoOverflow(page);
+});
+
 test("pages through products and shows empty and unavailable states", async ({ page }) => {
   await page.goto(`${shop}/products`);
   await expect(page.getByTestId("product-card")).toHaveCount(24);

@@ -12,6 +12,7 @@ import { offeredMethods } from "@/lib/checkout/requirements";
 import { getConfig } from "@/lib/config";
 import { getCustomer } from "@/lib/data/account";
 import { checkoutCart, toClientCart } from "@/lib/data/cart";
+import { fromMinor, toMinor } from "@/lib/utils/money";
 
 export const metadata = { title: "Checkout", robots: { index: false } };
 
@@ -64,6 +65,13 @@ export default async function Checkout({ params, searchParams }: {
           if (error instanceof StoreApiError) return undefined;
           throw error;
         }),
+        storeCredit: await api.listStoreCredits({ limit: 100 }).then(
+          ({ data }) => fromMinor(data.filter((row) => row.currency === cart.currency).reduce((sum, row) => sum + toMinor(row.amount_remaining), 0n)),
+          (error) => {
+            if (error instanceof StoreApiError) return undefined;
+            throw error;
+          },
+        ),
       }
     : undefined;
   // Only a known code changes the copy; the query value itself is never shown.
