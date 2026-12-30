@@ -609,3 +609,21 @@ test.describe("pickup and downloads", () => {
     await expect(page.getByText(notice)).toBeVisible({ timeout: 45_000 });
   });
 });
+
+  test("adds pickup-only stock and opens pickup when shipping runs out", async ({ page }) => {
+    await page.goto(`${shop}/products/pickup-mug`);
+    await expect(page.getByText("In stock", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Add to cart" }).click();
+    await page.getByRole("dialog", { name: "Cart" }).getByRole("link", { name: "Check out" }).click();
+    await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+    await fillAddress(page);
+    await expect(page.getByRole("radio", { name: "Pick up in store" })).toBeChecked();
+    await expect(page.getByRole("group", { name: "Shipping address" })).toHaveCount(0);
+    await expectNoOverflow(page);
+    await page.getByRole("radio", { name: /^Downtown Store/ }).check();
+    await expect(deliverySection(page).getByRole("radio", { name: /^Store pickup/ })).toBeChecked();
+    await choosePayLater(page);
+    await page.getByRole("button", { name: "Place order" }).click();
+    await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
+    await expect(page.getByText("Downtown Store")).toBeVisible();
+  });

@@ -61,8 +61,9 @@ product("Straw Hat", [["12.00", 500]]);
 product("Canvas Tote", [["18.00", 0]]);
 product("Limited Mug", [["9.00", 2]], { category: null });
 product("Sample Scarf", [["15.00", 100, [size.values[0].id]], [null, 100, [size.values[1].id]]], { options: [size] });
+product("Pickup Mug", [["6.00", 5]], { category: null }).variants[0].pickupOnly = true;
 product("Sewing Guide", [["8.00", 100000]], { category: null }).digital = true;
-for (let i = 1; i <= 21; i++) product(`Pantry Item ${i}`, [["3.00", 50]], { category: null });
+for (let i = 1; i <= 20; i++) product(`Pantry Item ${i}`, [["3.00", 50]], { category: null });
 
 const method = (name, is_default, min, max) => ({
   id: randomUUID(), name, code: name.toLowerCase(), fulfillment_type: "shipping",
@@ -94,7 +95,7 @@ const orders = new Map();
 const replays = new Map();
 const outcomes = new Map();
 
-const variantJson = (v) => ({ id: v.id, sku: v.sku, price: v.price, options_text: v.options_text, option_value_ids: v.option_value_ids, in_stock: v.stock > 0, purchasable: Boolean(v.price) && v.stock > 0 });
+const variantJson = (v) => ({ id: v.id, sku: v.sku, price: v.price, options_text: v.options_text, option_value_ids: v.option_value_ids, in_stock: v.stock > 0 || Boolean(v.pickupOnly), purchasable: Boolean(v.price) && (v.stock > 0 || Boolean(v.pickupOnly)) });
 const imageUrl = (p) => `${origin}/files/public/${p.id}/a.png`;
 function productJson(p) {
   const variants = p.variants.map(variantJson);
@@ -548,6 +549,8 @@ const routes = [
     if (body.email) c.email = body.email.toLowerCase();
     if (body.shipping_address) {
       if (!body.shipping_address.city || body.shipping_address.country_code?.length !== 2) fail(422, "validation_error");
+      // Units stocked only at pickup stores cannot be reserved for shipping.
+      if (c.items.some((l) => findVariant(l.variant_id).v.pickupOnly)) fail(422, "out_of_stock");
       c.shipping_address = { address2: null, state_code: null, ...body.shipping_address, id: randomUUID() };
       if (c.items.length && !chosen(c)) c.delivery_method_id = null;
     }
@@ -682,6 +685,8 @@ function control(body) {
   if (body.downloadsDown !== undefined) customer.downloadsDown = body.downloadsDown;
   if (body.pickupDown !== undefined) cart.pickupDown = body.pickupDown;
   if (body.linksDown !== undefined) settings.linksDown = body.linksDown;
+  if (body.fileDown !== undefined) settings.fileDown = body.fileDown;
+  if (body.usedDownloads) return { used: linksOf(() => true).reduce((n, l) => n + l.access_counter, 0) };
   if (body.downloadToken) {
     const order = [...orders.values()].findLast((o) => o.email === body.downloadToken);
     return { token: linksOf((l) => l.order_id === order?.id)[0]?.token ?? null };
@@ -728,6 +733,7 @@ createServer(async (req, res) => {
   const url = new URL(req.url, origin);
   if (url.pathname === "/health") return send(200, { ok: true });
   if (url.pathname.startsWith("/files/private/")) {
+    if (settings.fileDown) return send(503, { error: { code: "network_error" } });
     res.writeHead(200, { "content-type": "application/pdf", "content-disposition": 'attachment; filename="sewing-guide.pdf"' });
     return res.end(GUIDE);
   }

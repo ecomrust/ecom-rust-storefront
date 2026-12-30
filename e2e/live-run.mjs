@@ -153,6 +153,7 @@ async function seed(setup_token) {
     storefront_visible: true,
   });
 
+  let downtown;
   const spot = async (name, city, count) => {
     const location = await admin("POST", "/stock_locations", {
       name, kind: "store", address1: "10 Market Street", city, country_code: "US", pickup_enabled: true, pickup_instructions: "Ask at the front desk.",
@@ -166,9 +167,14 @@ async function seed(setup_token) {
     name: "Store pickup",
     fulfillment_type: "pickup",
     calculator: { kind: "flat_rate", amount: "0.00" },
-    stock_location_ids: [await spot("Downtown Store", "Portland", 200), await spot("Harbor Store", "Seattle", 200)],
+    stock_location_ids: [downtown = await spot("Downtown Store", "Portland", 200), await spot("Harbor Store", "Seattle", 200)],
     storefront_visible: true,
   });
+
+  // Stocked only at pickup stores, so shipping cannot reserve it.
+  const mug = await admin("POST", "/products", { name: "Pickup Mug", sku: "MUG-P", price: { amount: "6.00" }, stock: 0 });
+  await admin("POST", "/stock_levels/bulk_upsert", { stock_levels: [{ variant_id: mug.default_variant_id, stock_location_id: downtown, count_on_hand: 5 }] });
+  await admin("POST", `/products/${mug.id}/activate`, {});
 
   const digital = (await admin("GET", "/delivery_profiles")).data.find((p) => p.kind === "digital");
   const guide = await admin("POST", "/products", { name: "Sewing Guide", sku: "GUIDE-1", price: { amount: "8.00" }, delivery_profile_id: digital.id });

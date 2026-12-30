@@ -65,6 +65,8 @@ export class StoreClient {
   readonly #buyerIp: StoreClientOptions["buyerIp"];
   readonly #accessToken: StoreClientOptions["accessToken"];
   readonly #refreshAccess: StoreClientOptions["refreshAccess"];
+  /** Signed file URLs of downloads already spent, kept until shortly before they expire. */
+  readonly #signed = new Map<string, { url: string; expires: number }>();
 
   constructor(options: StoreClientOptions) {
     this.#base = `${options.baseUrl.replace(/\/+$/, "")}/api/v1/store`;
@@ -301,6 +303,17 @@ export class StoreClient {
 
   /** Uses one download and returns the file it opens. */
   downloadDigitalLink = async (token: string): Promise<Response> => {
+    const key = token;
+    const kept = this.#signed.get(key);
+    if (kept && kept.expires > Date.now()) {
+      const file = await this.#file(new URL(kept.url));
+      // A link that was reset or a file that went missing is asked for again.
+      if (file) {
+        this.#signed.delete(key);
+        return file;
+      }
+    }
+    this.#signed.delete(key);
     const response = await this.#link("GET", token);
     if (response.status !== 302) throw new StoreApiError(response.ok ? 502 : response.status, "internal_error", `Store API answered ${response.status}`);
     const origin = new URL(this.#base).origin;
@@ -308,9 +321,20 @@ export class StoreClient {
     const path = URL.canParse(location, origin) ? new URL(location, origin).pathname : "";
     // Only the kernel's own private file route is followed.
     if (!/^\/files\/private\/[\w.-]+$/.test(path)) throw new StoreApiError(502, "invalid_response", "Store API sent an unexpected download");
-    const file = await this.#fetch(new URL(path, origin), { method: "GET", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30_000) })
-      .catch(() => undefined);
-    if (!file?.ok) throw new StoreApiError(502, "invalid_response", "The file could not be read");
+    const url = new URL(path, origin).href;
+    // The kernel already spent the download, so a retry reads the signed file again.
+    if (this.#signed.size >= 1000) this.#signed.clear();
+    this.#signed.set(key, { url, expires: Date.now() + 4 * 60_000 });
+    const file = await this.#file(new URL(url));
+    if (file) this.#signed.delete(key);
+    else throw new StoreApiError(502, "invalid_response", "The file could not be read");
     return file;
   };
+
+  async #file(url: URL): Promise<Response | undefined> {
+    const file = await this.#fetch(url, { method: "GET", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30_000) })
+      .catch(() => undefined);
+    if (!file?.ok) return undefined;
+    return new Response(await file.arrayBuffer(), { headers: file.headers });
+  }
 }

@@ -223,6 +223,8 @@ export function CheckoutForm({
           break;
         } else {
           setFailure(section, { value, error: result.error });
+          // Stock only a pickup location holds cannot ship, so the pickup choice comes next.
+          if (section === "address" && result.error.code === "out_of_stock" && pickupOffered && valuesRef.current.pickup == null) chooseMode(true);
         }
       }
       setSaving((n) => n - 1);
@@ -288,6 +290,8 @@ export function CheckoutForm({
   };
 
   const chooseMode = (collect: boolean) => {
+    // A refused pickup switch leaves the saved address as it was.
+    if (!collect) setFailure("pickup");
     edit({ pickup: collect ? lastPickup.current : null });
     if (collect) void loadLocations();
     void flush(false);

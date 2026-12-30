@@ -27,7 +27,8 @@ export async function storeApi(path: string, init: { method?: string; body?: unk
 }
 
 export async function control(body: Record<string, unknown>) {
-  await fetch(`${apiUrl}/_control`, { method: "POST", body: JSON.stringify(body) });
+  const response = await fetch(`${apiUrl}/_control`, { method: "POST", body: JSON.stringify(body) });
+  return (await response.json()) as Record<string, unknown>;
 }
 
 export interface Seen {

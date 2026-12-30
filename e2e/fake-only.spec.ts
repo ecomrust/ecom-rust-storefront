@@ -1,4 +1,4 @@
-import { newCustomer, registerCustomer, choosePayLater, cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, openPayment, shop, storeApi, test } from "./support";
+import { downloadLink, newCustomer, registerCustomer, choosePayLater, cartToken, addFirstProduct, applyCode, expectTotalsAddUp, control, deliverySection, expect, expectNoOverflow, fillAddress, fillCheckout, live, openCheckout, openPayment, shop, storeApi, test } from "./support";
 
 test.skip(live, "needs the contract fake's controls");
 
@@ -498,4 +498,49 @@ test("retries pickup locations and downloads after an outage", async ({ page }) 
   }
   await page.getByRole("button", { name: "Retry page" }).click();
   await expect(page.getByText(/^This download is not available\./)).toBeVisible();
+});
+
+test("retries a download whose file read failed without spending another download", async ({ page }) => {
+  const email = await newCustomer(page);
+  await page.goto(`${shop}/products/sewing-guide`);
+  await page.getByRole("button", { name: "Add to cart" }).click();
+  await page.getByRole("dialog", { name: "Cart" }).getByRole("link", { name: "Check out" }).click();
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await applyCode(page, "FREE");
+  await expect(page.getByText("Nothing to pay for this order.")).toBeVisible();
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible();
+  const link = await downloadLink(email);
+  const before = (await control({ usedDownloads: true })) as unknown as { used: number };
+  const used = async () => ((await control({ usedDownloads: true })) as unknown as { used: number }).used;
+
+  await control({ fileDown: true });
+  try {
+    expect((await page.request.get(`/api/downloads/${link.split("/").at(-1)}`)).status()).toBe(502);
+    await control({ fileDown: false });
+    const again = await page.request.get(`/api/downloads/${link.split("/").at(-1)}`);
+    expect(again.status()).toBe(200);
+    expect(await again.text()).toBe("%PDF sewing guide");
+  } finally {
+    await control({ fileDown: false });
+  }
+  expect(await used()).toBe(before.used + 1);
+});
+
+test("opens pickup when stock for shipping runs out", async ({ page }) => {
+  await page.goto(`${shop}/products/pickup-mug`);
+  await expect(page.getByText("In stock", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Add to cart" }).click();
+  await page.getByRole("dialog", { name: "Cart" }).getByRole("link", { name: "Check out" }).click();
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+  await fillAddress(page);
+  await expect(page.getByRole("radio", { name: "Pick up in store" })).toBeChecked();
+  await expect(page.getByRole("group", { name: "Shipping address" })).toHaveCount(0);
+  await expectNoOverflow(page);
+  await page.getByRole("radio", { name: /^Harbor Store/ }).check();
+  await expect(deliverySection(page).getByRole("radio", { name: /^Store pickup/ })).toBeChecked();
+  await choosePayLater(page);
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible();
+  await expect(page.getByText("Harbor Store")).toBeVisible();
 });

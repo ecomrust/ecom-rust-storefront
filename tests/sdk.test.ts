@@ -198,6 +198,19 @@ describe("StoreClient", () => {
     const down = recorder(() => new Response(null, { status: 503 }));
     await expect(down.client.downloadDigitalLink("a.b")).rejects.toMatchObject({ status: 503 });
     expect(down.calls).toHaveLength(1);
+
+    let reads = 0;
+    const flaky = recorder(() => {
+      const call = flaky.calls.length - 1;
+      if (call === 0) return new Response(null, { status: 302, headers: { location: "/files/private/x.y" } });
+      if (call === 1) return new Response(null, { status: 503 });
+      reads++;
+      return new Response("file");
+    });
+    await expect(flaky.client.downloadDigitalLink("a.b")).rejects.toMatchObject({ code: "invalid_response" });
+    expect(await (await flaky.client.downloadDigitalLink("a.b")).text()).toBe("file");
+    expect(flaky.calls.filter((c) => c.url.pathname.includes("/digital_links/"))).toHaveLength(1);
+    expect(reads).toBe(1);
     const odd = recorder(() => new Response(null, { status: 302, headers: { location: "/api/v1/admin/me" } }));
     await expect(odd.client.downloadDigitalLink("a.b")).rejects.toMatchObject({ code: "invalid_response" });
     expect(odd.calls).toHaveLength(1);
