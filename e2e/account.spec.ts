@@ -298,5 +298,11 @@ test("applies store credit at checkout and shows the remaining balance", async (
   await page.getByRole("button", { name: "Place order" }).click();
   await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
   await expect(page.getByRole("main").getByText("Store credit applied")).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Store credit/ })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Gift card/ })).toHaveCount(0);
+  const orderId = page.url().split("/").at(-1)!;
+  await page.goto(`${shop}/account/orders/${orderId}`);
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Store credit/ })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Gift card/ })).toHaveCount(0);
 });
 

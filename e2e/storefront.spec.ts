@@ -185,6 +185,8 @@ test("pays with a gift card and shows the remaining amount due", async ({ page }
   await page.getByRole("button", { name: "Place order" }).click();
   await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
   await expect(page.getByRole("main").getByText("Gift card applied")).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Gift card/ })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Store credit/ })).toHaveCount(0);
 });
 
 test("covers an order with a gift card and places it with nothing to pay", async ({ page }) => {
@@ -197,6 +199,8 @@ test("covers an order with a gift card and places it with nothing to pay", async
   await page.getByRole("button", { name: "Place order" }).click();
   await expect(page.getByRole("heading", { name: "Order placed" })).toBeVisible({ timeout: 45_000 });
   await expect(page.getByRole("main").getByText("Gift card applied")).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Gift card/ })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Store credit/ })).toHaveCount(0);
 });
 
 test("applies and removes coupon codes and shows totals that add up", async ({ page }) => {

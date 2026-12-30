@@ -653,12 +653,14 @@ const routes = [
     const due = dueBefore({ ...c, credit: 0n });
     c.credit = left < due ? left : due;
     c.customer_id = owner.id;
+    c.payments = [{ id: randomUUID(), payment_method_id: "store_credit", status: "checkout", amount: decimal(c.credit), currency: "USD", store_credit: true, outcome_unknown: false, payment_method: { id: "store_credit", name: "Store credit" } }, ...c.payments.filter((p) => !p.store_credit)];
     return cartJson(c);
   }],
   ["DELETE", /^carts\/([^/]+)\/store_credits$/, ({ params: [id], token, customer }) => {
     const c = editable(cartFor(id, token));
     me(customer);
     c.credit = 0n;
+    c.payments = c.payments.filter((p) => !p.store_credit);
     return cartJson(c);
   }],
   ["POST", /^carts\/([^/]+)\/items$/, ({ params: [id], token, body }) => {

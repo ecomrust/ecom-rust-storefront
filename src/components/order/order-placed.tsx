@@ -12,6 +12,7 @@ import { paymentState } from "@/lib/checkout/requirements";
 import { formatMoney } from "@/lib/utils/money";
 import { OrderLines } from "./lines";
 import { PickupLocationText } from "./pickup-location";
+import { paymentLabel } from "./payment-label";
 import { OrderTotals } from "./totals";
 
 export function OrderPlaced({ initial }: { initial: Order }) {
@@ -90,7 +91,7 @@ export function OrderPlaced({ initial }: { initial: Order }) {
             {order.payments.map((payment) => (
               <li key={payment.id} className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex min-w-0 flex-wrap items-center gap-2 wrap-anywhere">
-                  {payment.payment_method.name}
+                  {paymentLabel(order, payment, t.order.giftCard)}
                   <Badge>{payment.outcome_unknown ? "outcome_unknown" : payment.status}</Badge>
                 </span>
                 <Money>{formatMoney(payment.amount, payment.currency, locale)}</Money>

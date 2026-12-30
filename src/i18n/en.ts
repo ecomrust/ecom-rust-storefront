@@ -199,6 +199,7 @@ export const en = {
     number: "Order number",
     status: "Status",
     payment: "Payment",
+    giftCard: "Gift card",
     placedOn: "Placed on",
     cancel: "Cancel order",
     canceling: "Canceling order",
