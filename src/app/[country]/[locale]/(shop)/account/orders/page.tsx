@@ -1,5 +1,6 @@
 import { OrderList } from "@/components/account/orders";
 import { AccountShell } from "@/components/account/shell";
+import { DownloadList } from "@/components/downloads/download-list";
 import { ButtonLink, EmptyState } from "@/components/ui";
 import { messagesFor } from "@/i18n";
 import { routeParams, type RegionParams } from "@/i18n/routing";
@@ -32,6 +33,7 @@ export default async function Orders({ params, searchParams }: {
           {next && <ButtonLink href={listingHref(path, { cursor: next })}>{t.listing.next}</ButtonLink>}
         </div>
       )}
+      {(page.data.length > 0 || cursor) && <DownloadList locale={locale} t={t} />}
     </AccountShell>
   );
 }

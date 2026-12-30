@@ -42,13 +42,16 @@ export function ProductDetails({ product, variantId, inclusive }: { product: Pro
               {inclusive && <span className="text-label text-muted">{t.product.inclTax}</span>}
             </p>
           )}
-          {!variant?.price ? (
-            <Badge>{t.product.unavailable}</Badge>
-          ) : available ? (
-            <Badge success>{t.product.inStock}</Badge>
-          ) : (
-            <Badge>{variant.in_stock ? t.product.unavailable : t.product.outOfStock}</Badge>
-          )}
+          <div className="flex flex-wrap gap-2">
+            {!variant?.price ? (
+              <Badge>{t.product.unavailable}</Badge>
+            ) : available ? (
+              <Badge success>{t.product.inStock}</Badge>
+            ) : (
+              <Badge>{variant.in_stock ? t.product.unavailable : t.product.outOfStock}</Badge>
+            )}
+            {product.digital && <Badge>{t.product.digital}</Badge>}
+          </div>
         </div>
 
         {matrix ? (

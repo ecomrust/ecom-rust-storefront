@@ -153,6 +153,35 @@ async function seed(setup_token) {
     storefront_visible: true,
   });
 
+  const spot = async (name, city, count) => {
+    const location = await admin("POST", "/stock_locations", {
+      name, kind: "store", address1: "10 Market Street", city, country_code: "US", pickup_enabled: true, pickup_instructions: "Ask at the front desk.",
+    });
+    await admin("POST", "/stock_levels/bulk_upsert", {
+      stock_levels: [{ variant_id: product.default_variant_id, stock_location_id: location.id, count_on_hand: count }],
+    });
+    return location.id;
+  };
+  await admin("POST", "/delivery_methods", {
+    name: "Store pickup",
+    fulfillment_type: "pickup",
+    calculator: { kind: "flat_rate", amount: "0.00" },
+    stock_location_ids: [await spot("Downtown Store", "Portland", 200), await spot("Harbor Store", "Seattle", 200)],
+    storefront_visible: true,
+  });
+
+  const digital = (await admin("GET", "/delivery_profiles")).data.find((p) => p.kind === "digital");
+  const guide = await admin("POST", "/products", { name: "Sewing Guide", sku: "GUIDE-1", price: { amount: "8.00" }, delivery_profile_id: digital.id });
+  const form = new FormData();
+  form.append("file", new Blob(["%PDF sewing guide"], { type: "application/pdf" }), "sewing-guide.pdf");
+  const upload = await fetch(`${origin}/api/v1/admin/files?visibility=private`, {
+    method: "POST", headers: { ...staff, "idempotency-key": randomUUID() }, body: form,
+  });
+  const file = await upload.json();
+  if (!upload.ok) throw new Error(`file upload answered ${upload.status}: ${JSON.stringify(file?.error)}`);
+  await admin("POST", `/products/${guide.id}/digital_assets`, { file_token: file.id, authorized_clicks: 3, authorized_days: 30 });
+  await admin("POST", `/products/${guide.id}/activate`, {});
+
   const percent = (value) => [{ kind: "order_discount", calculator: { kind: "flat_percent_item_total", config: { percent: value } } }];
   await admin("POST", "/promotions", { name: "Save ten", code: "SAVE10", actions: percent("10") });
   await admin("POST", "/promotions", { name: "Free order", code: "FREE", actions: percent("100") });

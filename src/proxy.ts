@@ -6,6 +6,9 @@ import { forwardedAddress, storeClient } from "@/lib/api/client";
 import { ACCESS, cookieIn, endedSession, refreshIn, stalePurchases, type AccessCookie, type CookieWrite } from "@/lib/api/cookies";
 import { expiring, refreshWrites } from "@/lib/api/session";
 
+const isDownload = (rest: string) => rest === "downloads" || rest.startsWith("downloads/");
+const isPrivate = (rest: string) => rest === "account/reset-password" || isDownload(rest);
+
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const base = prefix(defaultRegion());
@@ -17,7 +20,10 @@ export async function proxy(request: NextRequest) {
     const rest = (prefixed ? segments.slice(2) : segments).join("/");
     url.pathname = rest ? `${base}/${rest}` : base;
     const redirect = NextResponse.redirect(url);
-    if (rest === "account/reset-password") redirect.headers.set("Referrer-Policy", "no-referrer");
+    if (isPrivate(rest)) {
+      redirect.headers.set("Referrer-Policy", "no-referrer");
+      redirect.headers.set("X-Robots-Tag", "noindex, nofollow");
+    }
     return redirect;
   }
   let writes: CookieWrite[] = [];
@@ -49,7 +55,7 @@ export async function proxy(request: NextRequest) {
   headers.set("Content-Security-Policy", policy);
   const response = NextResponse.next({ request: { headers } });
   response.headers.set("Content-Security-Policy", policy);
-  if (pathname === `${base}/account/reset-password`) {
+  if (isPrivate(rest.slice(1))) {
     response.headers.set("Referrer-Policy", "no-referrer");
     response.headers.set("X-Robots-Tag", "noindex, nofollow");
   }

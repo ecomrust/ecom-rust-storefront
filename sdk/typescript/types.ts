@@ -28,6 +28,7 @@ export interface Product {
   description: string | null;
   purchasable: boolean;
   in_stock: boolean;
+  digital?: boolean;
   default_variant_id: string | null;
   price: Money | null;
   thumbnail_url: string | null;
@@ -121,6 +122,20 @@ export interface DeliveryRate {
   estimated_delivery_date: string | null;
 }
 
+export interface PickupLocation {
+  id: string;
+  name: string;
+  address1: string | null;
+  address2: string | null;
+  city: string | null;
+  state_code: string | null;
+  postal_code: string | null;
+  country_code: string | null;
+  phone: string | null;
+  pickup_instructions: string | null;
+  pickup_ready_in_minutes: number | null;
+}
+
 export interface CartFulfillment {
   id: string;
   fulfillment_type: FulfillmentType;
@@ -129,6 +144,7 @@ export interface CartFulfillment {
   total: Decimal;
   selected_delivery_rate_id: string | null;
   delivery_rates: DeliveryRate[];
+  pickup_location?: PickupLocation | null;
 }
 
 /** A discount or fee. `amount` is a non-negative magnitude. */
@@ -175,6 +191,7 @@ export interface Cart extends Totals {
   total_quantity: number;
   totals_stale: boolean;
   delivery_method_id: string | null;
+  preferred_stock_location_id?: string | null;
   shipping_address: (Address & { id: string }) | null;
   customer_id: string | null;
   current_step: string;
@@ -198,6 +215,8 @@ export interface CartUpdate {
   /** A saved address of the signed-in customer who owns the cart. */
   shipping_address_id?: string;
   delivery_method_id?: string;
+  /** The pickup location; null returns the cart to shipping. */
+  preferred_stock_location_id?: string | null;
 }
 
 export interface DeliveryMethod {
@@ -251,6 +270,26 @@ export interface Order extends Totals {
   payments: Payment[];
   shipping_address?: (Address & { id: string }) | null;
   fulfillments?: OrderFulfillment[];
+  digital_links?: DigitalLink[];
+}
+
+export interface DigitalLink {
+  id: string;
+  order_id: string;
+  line_item_id: string;
+  digital_asset_id: string;
+  filename: string;
+  content_type: string;
+  byte_size: number;
+  access_counter: number;
+  /** Downloads allowed in all; null is unlimited. */
+  authorized_clicks: number | null;
+  expires_at: string | null;
+  expired: boolean;
+  access_limit_exceeded: boolean;
+  authorizable: boolean;
+  token: string;
+  download_url: string;
 }
 
 export interface Delivery {
@@ -278,6 +317,7 @@ export interface OrderFulfillment {
   fulfilled_at: string | null;
   delivered_at: string | null;
   canceled_at: string | null;
+  pickup_location?: PickupLocation | null;
 }
 
 export type OrderSummary = Pick<

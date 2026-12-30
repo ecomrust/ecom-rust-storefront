@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { StoreApiError, type Cart, type Order, type PaymentSession } from "@ecom/sdk";
+import { StoreApiError, type Cart, type Order, type PaymentSession, type PickupLocation } from "@ecom/sdk";
 import { defaultRegion, prefix } from "@/i18n/routing";
 import { storeClient } from "@/lib/api/client";
 import { readCart, readPayment, readPlaced, recordPlaced, writePayment, type CartCookie } from "@/lib/api/cookies";
@@ -10,8 +10,8 @@ import { fail, run } from "@/lib/api/errors";
 import { attachCart } from "@/lib/api/session";
 import { isHosted, offeredMethods, openRequirements, paymentRedirect, paymentState } from "@/lib/checkout/requirements";
 import { getConfig } from "@/lib/config";
-import { cleanAddress, emailValid, sectionValid, unsavedSections } from "@/lib/checkout/input";
-import { purchaseToken, toClientCart } from "@/lib/data/cart";
+import { cleanAddress, digitalOnly, emailValid, sectionValid, unsavedSections } from "@/lib/checkout/input";
+import { purchaseToken, toClientCart, withoutDownloads } from "@/lib/data/cart";
 import { UUID } from "@/lib/utils/ids";
 import { toMinor } from "@/lib/utils/money";
 import type { ActionResult } from "@/types/action";
@@ -37,7 +37,10 @@ const patchSchema = z.strictObject({
   email: z.string().trim().refine(emailValid).optional(),
   shipping_address: addressSchema.optional(),
   shipping_address_id: id.optional(),
-}).refine((patch) => !(patch.shipping_address && patch.shipping_address_id));
+  preferred_stock_location_id: id.nullable().optional(),
+  delivery_method_id: id.optional(),
+}).refine((patch) => !(patch.shipping_address && patch.shipping_address_id))
+  .refine((patch) => !patch.delivery_method_id || Boolean(patch.preferred_stock_location_id));
 
 export type CheckoutPatch = z.input<typeof patchSchema>;
 
@@ -67,6 +70,29 @@ export async function saveCheckout(cartId: string, patch: CheckoutPatch): Promis
       if (input.data.shipping_address_id && !(await api.getCart(cart)).customer_id) await attachCart(api, cart);
       return api.updateCart(cart, input.data);
     });
+  });
+}
+
+export type PickupOption = PickupLocation & { methodIds: string[] };
+
+/** The pickup locations that can supply the cart, across every pickup method. */
+export async function loadPickupLocations(cartId: string): Promise<ActionResult<PickupOption[]>> {
+  return run(async () => {
+    if (!id.safeParse(cartId).success) return fail("validation_error");
+    const cart = await ownCart(cartId);
+    if (!cart) return fail("cart_mismatch");
+    const api = storeClient();
+    const methods = (await api.listDeliveryMethods("pickup")).data.filter((m) => m.fulfillment_type === "pickup");
+    const found = await Promise.all(methods.map(async (m) => ({ method: m.id, locations: (await api.listPickupLocations(m.id, cart)).data })));
+    const options = new Map<string, PickupOption>();
+    for (const { method, locations } of found) {
+      for (const location of locations) {
+        const seen = options.get(location.id);
+        if (seen) seen.methodIds.push(method);
+        else options.set(location.id, { ...location, methodIds: [method] });
+      }
+    }
+    return { ok: true, data: [...options.values()] };
   });
 }
 
@@ -123,7 +149,8 @@ const placement = z.strictObject({
   expected: z.strictObject({
     email: z.string().max(254),
     // Saved addresses the kernel holds may be longer than the checkout form allows.
-    shipping_address: addressOf(255),
+    shipping_address: addressOf(255).optional(),
+    pickup_location_id: id.optional(),
     delivery_rates: z.record(id, id),
   }),
   paymentMethodId: id.optional(),
@@ -224,9 +251,14 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
       // An earlier attempt to attach the cart may have failed; the order should still reach the account.
       if (cookie.owner && !cart.customer_id) await api.associateCart(cookie);
       // Complete only the details the shopper saw on the form.
-      const shown = { email: expected.email, address: cleanAddress(expected.shipping_address), delivery: expected.delivery_rates };
+      const shown = {
+        email: expected.email,
+        address: cleanAddress(expected.shipping_address ?? {}),
+        delivery: expected.delivery_rates,
+        pickup: expected.pickup_location_id ?? null,
+      };
       if (unsavedSections(cart, shown).length) return fail("checkout_unsaved");
-      if (!sectionValid("delivery", shown)) return fail("checkout_incomplete", "checkout_incomplete", {
+      if (!digitalOnly(cart) && !sectionValid("delivery", shown)) return fail("checkout_incomplete", "checkout_incomplete", {
         details: { requirements: [{ code: "delivery_method_required", step: "delivery" }] },
       });
       if (toMinor(cart.total) !== toMinor(expectedTotal)) return fail("cart_changed");
@@ -343,6 +375,6 @@ export async function cancelOrder(orderId: string): Promise<ActionResult<Order>>
     if (!purchase) return fail("not_found");
     const order = await storeClient().cancelOrder(orderId, purchase.token, undefined, purchase.owner);
     revalidate();
-    return { ok: true, data: order };
+    return { ok: true, data: withoutDownloads(order) };
   });
 }

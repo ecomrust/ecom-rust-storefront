@@ -173,6 +173,36 @@ describe("StoreClient", () => {
     expect(calls[0].url.search).toBe("?cursor=o1&limit=20");
   });
 
+  it("asks for the pickup locations that can supply a cart", async () => {
+    const { client, calls } = recorder();
+    await client.listPickupLocations("m", { id: "c", token: "t" });
+    expect(calls[0].url.pathname).toBe("/api/v1/store/delivery_methods/m/pickup_locations");
+    expect(calls[0].url.searchParams.get("cart_id")).toBe("c");
+    expect(header(calls[0].init, "x-ecom-cart-token")).toBe("t");
+  });
+
+  it("checks a download link with HEAD and uses it once", async () => {
+    const check = recorder(() => new Response(null, { status: 200 }));
+    await check.client.checkDigitalLink("a.b");
+    expect(check.calls[0].init.method).toBe("HEAD");
+    expect(header(check.calls[0].init, "x-ecom-api-key")).toBe("pk_test");
+    await expect(recorder(() => new Response(null, { status: 403 })).client.checkDigitalLink("a.b")).rejects.toMatchObject({ code: "digital_link_unavailable" });
+
+    const answers = [new Response(null, { status: 302, headers: { location: "https://public.test/files/private/x.y" } }), new Response("file")];
+    const use = recorder(() => answers.shift()!);
+    expect(await (await use.client.downloadDigitalLink("a.b")).text()).toBe("file");
+    expect(use.calls[0].init.redirect).toBe("manual");
+    expect(use.calls[1].url.href).toBe("http://kernel.test/files/private/x.y");
+    expect(use.calls[1].init.headers).toBeUndefined();
+
+    const down = recorder(() => new Response(null, { status: 503 }));
+    await expect(down.client.downloadDigitalLink("a.b")).rejects.toMatchObject({ status: 503 });
+    expect(down.calls).toHaveLength(1);
+    const odd = recorder(() => new Response(null, { status: 302, headers: { location: "/api/v1/admin/me" } }));
+    await expect(odd.client.downloadDigitalLink("a.b")).rejects.toMatchObject({ code: "invalid_response" });
+    expect(odd.calls).toHaveLength(1);
+  });
+
   it("uses only routes declared by the Store OpenAPI document", async () => {
     const { client, calls } = recorder();
     const auth = { id: ":id", token: "t" };
@@ -214,6 +244,10 @@ describe("StoreClient", () => {
       client.deleteAddress(":id"),
       client.listOrders(),
       client.getCustomerOrder(":id"),
+      client.listPickupLocations(":id", auth),
+      client.listDigitalLinks(),
+      client.checkDigitalLink(":token"),
+      client.downloadDigitalLink(":token").catch(() => undefined),
     ]);
     const paths = openapi.paths as Record<string, Record<string, unknown>>;
     for (const { url, init } of calls) {

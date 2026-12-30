@@ -2,7 +2,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AddressText, OrderDate, StatusBadge } from "@/components/account/orders";
 import { AccountShell } from "@/components/account/shell";
+import { DownloadList } from "@/components/downloads/download-list";
 import { OrderLines } from "@/components/order/lines";
+import { PickupLocationText } from "@/components/order/pickup-location";
 import { OrderTotals } from "@/components/order/totals";
 import { Card, Money } from "@/components/ui";
 import { messagesFor } from "@/i18n";
@@ -25,6 +27,8 @@ export default async function AccountOrder({ params }: { params: Promise<Region 
   });
   const fulfillments = order.fulfillments ?? [];
   const pickup = fulfillments.find((f) => f.fulfillment_type === "pickup");
+  const digital = fulfillments.some((f) => f.fulfillment_type === "digital");
+  const shipped = digital && fulfillments.every((f) => f.fulfillment_type === "digital") ? null : order.shipping_address;
   return (
     <AccountShell>
       <header className="flex flex-col gap-2">
@@ -85,10 +89,15 @@ export default async function AccountOrder({ params }: { params: Promise<Region 
       </Card>
 
       <div className="grid items-start gap-6 lg:grid-cols-2">
-        {(order.shipping_address || pickup) && (
+        {pickup ? (
           <Card className="flex flex-col gap-2">
-            <h2>{order.shipping_address ? t.checkout.address : a.pickup}</h2>
-            {order.shipping_address ? <AddressText address={order.shipping_address} /> : <p className="wrap-anywhere">{pickup?.delivery_method_name}</p>}
+            <h2>{a.pickup}</h2>
+            {pickup.pickup_location ? <PickupLocationText location={pickup.pickup_location} /> : <p className="wrap-anywhere">{pickup.delivery_method_name}</p>}
+          </Card>
+        ) : shipped && (
+          <Card className="flex flex-col gap-2">
+            <h2>{t.checkout.address}</h2>
+            <AddressText address={shipped} />
           </Card>
         )}
         <Card className="flex flex-col gap-2">
@@ -121,6 +130,7 @@ export default async function AccountOrder({ params }: { params: Promise<Region 
         )}
         <OrderTotals totals={order} locale={locale} t={t} />
       </Card>
+      {digital && <DownloadList locale={locale} t={t} orderId={order.id} />}
     </AccountShell>
   );
 }

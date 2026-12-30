@@ -21,6 +21,8 @@ Set `SITE_URL` to the storefront's public origin and the store's `storefront_url
 
 Customers register, sign in, reset passwords, keep addresses, and read their orders under `/account`. Guests can still check out. Password reset emails link to the store's `storefront_url`, so set that to this storefront's origin. Sessions refresh in `src/proxy.ts` and in Server Actions, and refreshes of one token are shared within a process. Because the kernel revokes a session whose refresh token is used twice, keep each shopper on one storefront instance when running several.
 
+Checkout offers store pickup when the store has a pickup delivery method, and digital-only carts check out without an address. Download emails link to `/downloads/:token` on the store's `storefront_url`, and `/api/downloads/:token` serves the file through the storefront.
+
 ## Layout
 
 - `sdk/typescript/` Store API client, wire types, and the recorded OpenAPI document.
@@ -49,4 +51,4 @@ That run skips the tests that need the seeded delivery offer, coupons, and tax, 
 ECOM_BIN=/path/to/ecom node e2e/live-run.mjs
 ```
 
-`e2e/live-run.mjs` starts a temporary SQLite kernel, seeds a product, the delivery offer, coupons, and a Texas tax rate, sets the store's `storefront_url` and a mail sink, runs the suite, and stops the kernel. Set `STRIPE_MOCK_BIN` to the kernel's `stripe-mock` binary to also run hosted payment against that local mock.
+`e2e/live-run.mjs` starts a temporary SQLite kernel, seeds a physical and a digital product, the delivery and pickup offer, coupons, and a Texas tax rate, sets the store's `storefront_url` and a mail sink, runs the suite, and stops the kernel. Set `STRIPE_MOCK_BIN` to the kernel's `stripe-mock` binary to also run hosted payment against that local mock.

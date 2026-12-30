@@ -1,4 +1,4 @@
-import type { Address, SavedAddress } from "@ecom/sdk/types";
+import type { Address, PickupLocation, SavedAddress } from "@ecom/sdk/types";
 
 export const passwordValid = (value: string) => {
   const length = [...value].length;
@@ -42,3 +42,6 @@ export function trackingHref(url: string | null | undefined): string | undefined
   const parsed = new URL(url);
   return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : undefined;
 }
+
+export const pickupLines = (l: PickupLocation) =>
+  addressLines({ ...l, city: l.city ?? "", country_code: l.country_code ?? "" });

@@ -458,3 +458,44 @@ test("keeps a new address form open when an earlier save finishes", async ({ pag
   await expect(dialog.getByLabel("Label (optional)")).toHaveValue("Work");
   await expect(dialog.getByRole("checkbox", { name: "Default address" })).not.toBeChecked();
 });
+
+test("retries pickup locations and downloads after an outage", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  const { cartId } = await openCheckout(page);
+  await control({ cart: cartId, pickupDown: true });
+  await page.getByRole("radio", { name: "Pick up in store" }).check();
+  await expect(page.getByText("Could not load pickup locations. Retry or choose shipping instead.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Place order" })).toBeDisabled();
+  await expectNoOverflow(page);
+  await control({ cart: cartId, pickupDown: false });
+  await page.getByRole("button", { name: "Retry pickup locations" }).click();
+  await expect(page.getByRole("radio", { name: /^Harbor Store/ })).toBeVisible();
+
+  await page.getByRole("radio", { name: /^Harbor Store/ }).check();
+  await expect(deliverySection(page).getByRole("radio", { name: /^Store pickup/ })).toBeChecked();
+  await choosePayLater(page);
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByTestId("order-number")).toBeVisible();
+
+  await control({ customer: email, downloadsDown: true });
+  await page.goto(`${shop}/account/orders`);
+  await expect(page.getByText("Could not load your downloads. Retry to see them.")).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(1);
+  await expectNoOverflow(page);
+  await control({ customer: email, downloadsDown: false });
+  await page.getByRole("button", { name: "Retry downloads" }).click();
+  await expect(page.getByText("Could not load your downloads. Retry to see them.")).toHaveCount(0);
+
+  await control({ linksDown: true });
+  try {
+    const path = `${shop}/downloads/${"a".repeat(32)}.${"b".repeat(64)}`;
+    await page.evaluate((to) => (window as unknown as { next: { router: { push: (to: string) => void } } }).next.router.push(to), path);
+    await expect(page.getByText("Could not prepare this download. Try again in a moment.")).toBeVisible();
+    await expectNoOverflow(page);
+  } finally {
+    await control({ linksDown: false });
+  }
+  await page.getByRole("button", { name: "Retry page" }).click();
+  await expect(page.getByText(/^This download is not available\./)).toBeVisible();
+});

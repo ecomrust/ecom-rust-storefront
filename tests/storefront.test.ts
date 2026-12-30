@@ -3,7 +3,7 @@ import type { Cart, Payment, PaymentMethod, ProductDetail } from "@ecom/sdk/type
 import { errorCopy, messagesFor } from "@/i18n";
 import { forwardedAddress } from "@/lib/api/client";
 import { sign, verify } from "@/lib/api/cookies";
-import { addressErrors, cartValues, deliveryChoice, sectionValid, serverFieldErrors, unsavedSections, type AddressForm } from "@/lib/checkout/input";
+import { addressErrors, cartValues, deliveryChoice, digitalOnly, neededSections, sectionValid, serverFieldErrors, unsavedSections, type AddressForm } from "@/lib/checkout/input";
 import { offeredMethods, openRequirements, paymentRedirect, paymentState, sectionFor } from "@/lib/checkout/requirements";
 import { parseConfig } from "@/lib/config";
 import { toClientCart } from "@/lib/data/cart";
@@ -113,6 +113,25 @@ describe("checkout", () => {
     expect(sectionValid("delivery", { ...values, delivery: deliveryChoice(cart) })).toBe(false);
     expect(sectionValid("delivery", { ...values, delivery: {} })).toBe(false);
     expect(sectionValid("delivery", { ...values, delivery: deliveryChoice(cart, { b: "2" }) })).toBe(true);
+  });
+
+  it("needs no address for pickup or digital-only carts", () => {
+    const parcel = (fulfillment_type: string) => ({ id: fulfillment_type, fulfillment_type, selected_delivery_rate_id: "r", delivery_rates: [{ id: "r" }] });
+    const cart = (fulfillments: unknown[], codes: string[] = [], extra = {}) =>
+      ({ email: "a@b.co", shipping_address: null, fulfillments, requirements: codes.map((code) => ({ code })), ...extra }) as unknown as Cart;
+    const digital = cart([parcel("digital")], ["payment_required"]);
+    expect(digitalOnly(digital)).toBe(true);
+    expect(neededSections(digital, cartValues(digital))).toEqual(["email"]);
+    expect(unsavedSections(digital, cartValues(digital))).toEqual([]);
+    expect(digitalOnly(cart([parcel("digital")], ["ship_address_required"]))).toBe(false);
+
+    const pickup = cart([parcel("pickup")], [], { preferred_stock_location_id: "l" });
+    const values = cartValues(pickup);
+    expect(values.pickup).toBe("l");
+    expect(unsavedSections(pickup, values)).toEqual([]);
+    expect(unsavedSections(pickup, { ...values, pickup: null })).toEqual(["pickup", "address"]);
+    expect(sectionValid("pickup", { ...values, pickup: "" })).toBe(false);
+    expect(cartValues(cart([], ["pickup_location_required"])).pickup).toBe("");
   });
 
   it("offers the offline and hosted redirect adapters", () => {

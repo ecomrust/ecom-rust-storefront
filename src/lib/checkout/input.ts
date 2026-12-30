@@ -22,7 +22,19 @@ export interface CheckoutValues {
   email: string;
   address: AddressForm;
   delivery: DeliveryChoice;
+  /** Null ships. An empty string picks up without a chosen location. */
+  pickup?: string | null;
 }
+
+const DESTINATION = new Set(["ship_address_required", "pickup_location_required", "delivery_method_required", "delivery_unavailable"]);
+
+export const hasDigital = (cart: Cart) => cart.fulfillments.some((f) => f.fulfillment_type === "digital");
+
+/** A mixed cart without an address also holds only its digital fulfillment, so the requirements decide. */
+export const digitalOnly = (cart: Cart) =>
+  cart.fulfillments.length > 0 &&
+  cart.fulfillments.every((f) => f.fulfillment_type === "digital") &&
+  !cart.requirements.some((r) => DESTINATION.has(r.code));
 
 export const shipments = (cart: Cart): CartFulfillment[] =>
   cart.fulfillments.filter((f) => f.fulfillment_type !== "digital" && f.delivery_rates.length > 0);
@@ -43,7 +55,13 @@ export const offeredRates = (cart: Cart) =>
   JSON.stringify(shipments(cart).map((f) => [f.id, f.delivery_rates.map((rate) => [rate.id, rate.total])]));
 
 export type SavedSection = keyof CheckoutValues;
-export const SAVED_SECTIONS: SavedSection[] = ["email", "address", "delivery"];
+export const SAVED_SECTIONS: SavedSection[] = ["email", "pickup", "address", "delivery"];
+
+/** The sections this cart needs in the mode the form shows. */
+export function neededSections(cart: Cart, values: CheckoutValues): SavedSection[] {
+  if (digitalOnly(cart)) return ["email"];
+  return values.pickup != null ? ["email", "pickup", "delivery"] : SAVED_SECTIONS;
+}
 
 const asciiLower = (value: string) => value.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
@@ -59,6 +77,7 @@ export const cleanAddress = (address: Partial<AddressForm> | Address) =>
 /** Comparable value of one section. */
 export function sectionValue(section: SavedSection, values: CheckoutValues): string {
   if (section === "email") return asciiLower(values.email.trim());
+  if (section === "pickup") return values.pickup ?? "ship";
   if (section === "address") return JSON.stringify(cleanAddress(values.address));
   return JSON.stringify(Object.entries(values.delivery).sort(([a], [b]) => a.localeCompare(b)));
 }
@@ -68,11 +87,13 @@ export function cartValues(cart: Cart): CheckoutValues {
     email: cart.email ?? "",
     address: cleanAddress(cart.shipping_address ?? {}),
     delivery: Object.fromEntries(shipments(cart).map((f) => [f.id, f.selected_delivery_rate_id ?? ""])),
+    pickup: cart.preferred_stock_location_id ?? (cart.requirements?.some((r) => r.code === "pickup_location_required") ? "" : null),
   };
 }
 
 export function sectionValid(section: SavedSection, values: CheckoutValues): boolean {
   if (section === "email") return emailValid(values.email);
+  if (section === "pickup") return values.pickup !== "";
   if (section === "address") return Object.keys(addressErrors(values.address)).length === 0;
   const rates = Object.values(values.delivery);
   return rates.length > 0 && rates.every(Boolean);
@@ -80,7 +101,7 @@ export function sectionValid(section: SavedSection, values: CheckoutValues): boo
 
 export function unsavedSections(cart: Cart, values: CheckoutValues): SavedSection[] {
   const saved = cartValues(cart);
-  return SAVED_SECTIONS.filter((section) => {
+  return neededSections(cart, values).filter((section) => {
     if (section === "address" && !cart.shipping_address) return true;
     return sectionValue(section, saved) !== sectionValue(section, values);
   });

@@ -174,6 +174,13 @@ export class StoreClient {
       query: { "filter[fulfillment_type][eq]": fulfillmentType },
     });
 
+  listPickupLocations = (methodId: string, auth: CartAuth) =>
+    this.request<T.List<T.PickupLocation>>("GET", `/delivery_methods/${seg(methodId)}/pickup_locations`, {
+      query: { cart_id: auth.id },
+      token: auth.token,
+      owner: auth.owner,
+    });
+
   createCart = (idempotencyKey?: string) => this.request<T.CreatedCart>("POST", "/carts", { body: {}, idempotencyKey });
 
   getCart = (auth: CartAuth) => this.#cart<T.Cart>("GET", auth);
@@ -262,4 +269,48 @@ export class StoreClient {
     this.#me<T.List<T.OrderSummary>>("GET", "/orders", { query: { cursor: q.cursor, limit: q.limit?.toString() } });
 
   getCustomerOrder = (id: string) => this.#me<T.Order>("GET", `/orders/${seg(id)}`);
+
+  listDigitalLinks = () => this.#me<T.List<T.DigitalLink>>("GET", "/digital_links");
+
+  async #link(method: "HEAD" | "GET", token: string): Promise<Response> {
+    const headers: Record<string, string> = { "x-ecom-api-key": this.#apiKey };
+    const buyerIp = await this.#buyerIp?.();
+    if (buyerIp) headers["x-ecom-buyer-ip"] = buyerIp;
+    let response: Response;
+    try {
+      // A GET uses up one download, so it is never retried.
+      response = await this.#fetch(new URL(`${this.#base}/digital_links/${seg(token)}`), {
+        method,
+        headers,
+        cache: "no-store",
+        redirect: "manual",
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      throw new StoreApiError(503, "network_error", "Store API is unreachable");
+    }
+    if (response.status === 403) throw new StoreApiError(403, "digital_link_unavailable", "This download link is unavailable");
+    return response;
+  }
+
+  /** Checks that a download link can be used without using it. */
+  checkDigitalLink = async (token: string): Promise<void> => {
+    const response = await this.#link("HEAD", token);
+    if (response.status !== 200) throw new StoreApiError(response.status, "internal_error", `Store API answered ${response.status}`);
+  };
+
+  /** Uses one download and returns the file it opens. */
+  downloadDigitalLink = async (token: string): Promise<Response> => {
+    const response = await this.#link("GET", token);
+    if (response.status !== 302) throw new StoreApiError(response.ok ? 502 : response.status, "internal_error", `Store API answered ${response.status}`);
+    const origin = new URL(this.#base).origin;
+    const location = response.headers.get("location") ?? "";
+    const path = URL.canParse(location, origin) ? new URL(location, origin).pathname : "";
+    // Only the kernel's own private file route is followed.
+    if (!/^\/files\/private\/[\w.-]+$/.test(path)) throw new StoreApiError(502, "invalid_response", "Store API sent an unexpected download");
+    const file = await this.#fetch(new URL(path, origin), { method: "GET", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30_000) })
+      .catch(() => undefined);
+    if (!file?.ok) throw new StoreApiError(502, "invalid_response", "The file could not be read");
+    return file;
+  };
 }
