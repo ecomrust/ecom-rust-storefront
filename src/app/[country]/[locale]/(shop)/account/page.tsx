@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
+import type { List, StoreCreditBalance } from "@ecom/sdk";
 import { AuthForm } from "@/components/account/auth-form";
 import { AddressText, OrderList } from "@/components/account/orders";
 import { AccountShell } from "@/components/account/shell";
-import { ButtonLink, Card, EmptyState, Money } from "@/components/ui";
+import { Banner, ButtonLink, Card, EmptyState, Money } from "@/components/ui";
 import { messagesFor } from "@/i18n";
 import { routeParams, type RegionParams } from "@/i18n/routing";
 import { isDefault, returnPath } from "@/lib/account";
@@ -31,12 +32,18 @@ export default async function Account({ params, searchParams }: {
     );
   }
   if (next && next !== `${base}/account`) redirect(next);
-  const [orders, addresses, credits] = await accountRead(base, `${base}/account`, (api) =>
-    Promise.all([api.listOrders({ limit: 1 }), api.listAddresses(), api.listStoreCredits({ limit: 100 })]),
+  const [orders, addresses] = await accountRead(base, `${base}/account`, (api) =>
+    Promise.all([api.listOrders({ limit: 1 }), api.listAddresses()]),
   );
+  let credits: List<StoreCreditBalance> | undefined;
+  try {
+    credits = await accountRead(base, `${base}/account`, (api) => api.listStoreCredits({ limit: 100 }));
+  } catch (error) {
+    unstable_rethrow(error);
+  }
   const preferred = addresses.data.find((x) => x.is_default_shipping) ?? addresses.data.find(isDefault);
   const creditByCurrency = new Map<string, bigint>();
-  for (const row of credits.data) creditByCurrency.set(row.currency, (creditByCurrency.get(row.currency) ?? 0n) + toMinor(row.amount_remaining));
+  for (const row of credits?.data ?? []) creditByCurrency.set(row.currency, (creditByCurrency.get(row.currency) ?? 0n) + toMinor(row.amount_remaining));
   return (
     <AccountShell>
       <h1>{a.title}</h1>
@@ -68,7 +75,12 @@ export default async function Account({ params, searchParams }: {
         {preferred ? <AddressText address={preferred} /> : <p className="text-muted">{t.empty.addresses[1]}</p>}
         <Link href={`${base}/account/addresses`} className="inline-flex min-h-11 w-fit items-center underline">{a.manageAddresses}</Link>
       </Card>
-      {[...creditByCurrency].some(([, amount]) => amount > 0n) && (
+      {!credits ? (
+        <Card className="flex flex-col gap-2">
+          <h2>{a.storeCreditBalance}</h2>
+          <Banner>{a.storeCreditError}</Banner>
+        </Card>
+      ) : [...creditByCurrency].some(([, amount]) => amount > 0n) && (
         <Card className="flex flex-col gap-2">
           <h2>{a.storeCreditBalance}</h2>
           {[...creditByCurrency].filter(([, amount]) => amount > 0n).map(([currency, amount]) => (

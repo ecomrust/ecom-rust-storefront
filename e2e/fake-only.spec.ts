@@ -13,6 +13,19 @@ test("shows a gift card balance error", async ({ page }) => {
   await expectNoOverflow(page);
 });
 
+test("keeps the account overview when store credit fails to load", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  await control({ customer: email, storeCredit: "15.00", creditsDown: true });
+  await page.goto(`${shop}/account`);
+  await expect(page.getByText(email)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No recent orders" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Default address" })).toBeVisible();
+  await expect(page.getByText("Could not load your store credit. Retry to see it.")).toBeVisible();
+  await expect(page.getByText("Could not load your account. Retry, or sign in again.")).toHaveCount(0);
+  await expectNoOverflow(page);
+});
+
 test("shows a store credit balance error", async ({ page }) => {
   const email = await newCustomer(page);
   await registerCustomer(page, email);
