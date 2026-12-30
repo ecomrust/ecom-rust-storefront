@@ -1,10 +1,11 @@
 import { Suspense } from "react";
-import { StoreApiError, type Order, type OrderReturn } from "@ecom/sdk";
+import { StoreApiError, type Order, type OrderReturn, type ReturnReason } from "@ecom/sdk";
+import { RequestReturn } from "./return-form";
 import { StatusBadge } from "@/components/account/orders";
 import { Banner, Card, Money, Skeleton } from "@/components/ui";
 import type { Messages } from "@/i18n";
 import { storeClient } from "@/lib/api/client";
-import { returnItemName } from "@/lib/returns";
+import { returnableItems, returnItemName } from "@/lib/returns";
 import { formatMoney } from "@/lib/utils/money";
 import { RetryReturns } from "./retry-returns";
 
@@ -12,6 +13,7 @@ interface Props {
   order: Order;
   locale: string;
   t: Messages;
+  requested?: boolean;
 }
 
 /** The order's returns, loaded apart from the rest of the page. */
@@ -31,9 +33,10 @@ export function ReturnList(props: Props) {
   );
 }
 
-async function Returns({ order, locale, t }: Props) {
+async function Returns({ order, locale, t, requested }: Props) {
   const copy = t.returns;
   let records: OrderReturn[];
+  let reasons: ReturnReason[] = [];
   try {
     records = (await storeClient().listOrderReturns(order.id)).data;
   } catch (error) {
@@ -46,9 +49,16 @@ async function Returns({ order, locale, t }: Props) {
       </Card>
     );
   }
+  try {
+    reasons = (await storeClient().listReturnReasons()).data;
+  } catch (error) {
+    if (!(error instanceof StoreApiError)) throw error;
+  }
+  const eligible = returnableItems(order, records);
   return (
     <Card className="flex flex-col gap-4">
       <h2>{copy.title}</h2>
+      {requested && <p role="status">{copy.requested}</p>}
       {records.length ? (
         <ul className="flex flex-col divide-y divide-border">
           {records.map((record) => (
@@ -79,6 +89,7 @@ async function Returns({ order, locale, t }: Props) {
           <p className="text-muted">{t.empty.returns[1]}</p>
         </div>
       )}
+      {eligible.length > 0 && <RequestReturn orderId={order.id} items={eligible} reasons={reasons} />}
     </Card>
   );
 }

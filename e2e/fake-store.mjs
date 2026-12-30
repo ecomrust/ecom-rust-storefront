@@ -542,6 +542,44 @@ const routes = [
     return list((order.returns ?? []).map(returnJson));
   }],
   ["GET", /^return_reasons$/, () => list(returnReasons)],
+  ["POST", /^orders\/([^/]+)\/returns$/, ({ customer, params: [id], body }) => {
+    const c = me(customer);
+    const order = orders.get(id);
+    if (!order || order.customer_id !== c.id) fail(404, "not_found");
+    const items = Array.isArray(body.items) ? body.items : [];
+    if (!items.length) fail(422, "no_items_to_return");
+    const taken = new Map();
+    for (const record of order.returns ?? []) {
+      if (record.status === "canceled") continue;
+      for (const line of record.lines) taken.set(line.fulfillment_item_id, (taken.get(line.fulfillment_item_id) ?? 0) + line.quantity);
+    }
+    const lines = items.map((item) => {
+      const found = order.fulfillments.flatMap((f) => f.items.map((row) => ({ ...row, fulfillment: f }))).find((row) => row.id === item.fulfillment_item_id);
+      if (!found) fail(422, "item_not_on_order");
+      if (found.status !== "shipped" && found.status !== "returned") fail(422, "not_shipped");
+      const quantity = Number(item.quantity);
+      if (!Number.isInteger(quantity) || quantity < 1) fail(422, "invalid_quantity");
+      const left = found.quantity - (taken.get(found.id) ?? 0);
+      if (quantity > left) fail(422, "quantity_exceeds_returnable");
+      const line = order.items.find((row) => row.id === found.line_item_id);
+      const unit = cents(typeof line?.price === "string" ? line.price : line?.price?.amount ?? "0.00");
+      return {
+        id: randomUUID(), fulfillment_item_id: found.id, line_item_id: found.line_item_id, variant_id: found.variant_id,
+        quantity, received_quantity: 0, resellable_quantity: 0,
+        pre_tax_amount: decimal(unit * BigInt(quantity)), included_tax_total: "0.00", additional_tax_total: "0.00",
+      };
+    });
+    const total = lines.reduce((sum, line) => sum + cents(line.pre_tax_amount), 0n);
+    const record = {
+      id: randomUUID(), number: `RT${1000 + returns.size}`, order_id: order.id, stock_location_id: randomUUID(),
+      reason_id: body.reason_id ?? null, status: "requested", currency: "USD", memo: body.memo ?? null,
+      refund_method: null, settlement_amount: null, settlement_status: null,
+      refund_total: decimal(total), refundable_total: decimal(total), restocked: 0, lines,
+    };
+    returns.set(record.id, record);
+    order.returns = [...(order.returns ?? []), record];
+    return [201, returnJson(record)];
+  }],
   ["POST", /^carts\/([^/]+)\/associate$/, ({ customer, params: [id], token }) => {
     const c = editable(cartFor(id, token));
     const owner = me(customer);

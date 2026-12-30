@@ -2,6 +2,29 @@ import { downloadLink, newCustomer, registerCustomer, choosePayLater, cartToken,
 
 test.skip(live, "needs the contract fake's controls");
 
+test("shows a returns load error on account order detail", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  await addFirstProduct(page);
+  await openCheckout(page);
+  for (const [label, value] of Object.entries({ "First name": "Grace", "Last name": "Hopper", Address: "1 Main Street", City: "Denver", "Postal code": "80202" })) {
+    await page.getByLabel(label, { exact: true }).fill(value);
+  }
+  await deliverySection(page).getByRole("radio").first().check();
+  await choosePayLater(page);
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByTestId("order-number")).toBeVisible();
+  const orderId = page.url().split("/").at(-1)!;
+  await control({ customer: email, returnsDown: true });
+  await page.goto(`${shop}/account/orders/${orderId}`);
+  await expect(page.getByText("Could not load your returns. Retry to see them.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^Order R/ })).toBeVisible();
+  await control({ customer: email, returnsDown: false });
+  await page.getByRole("button", { name: "Retry returns" }).click();
+  await expect(page.getByText("No returns requested")).toBeVisible();
+  await expectNoOverflow(page);
+});
+
 test("shows a gift card balance error", async ({ page }) => {
   const email = await newCustomer(page);
   await registerCustomer(page, email);

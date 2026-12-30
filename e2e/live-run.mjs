@@ -117,6 +117,8 @@ async function seed(setup_token) {
   const bearer = { authorization: `Bearer ${session.access_token}` };
   const me = await api("GET", "/admin/me", bearer);
   const staff = { ...bearer, "x-ecom-store-id": me.stores[0].id };
+  process.env.E2E_ADMIN_TOKEN = session.access_token;
+  process.env.E2E_STORE_ID = me.stores[0].id;
   const admin = (method, path, body) => api(method, `/admin${path}`, staff, body);
 
   const { lock_version } = await admin("GET", "/store");
@@ -264,6 +266,8 @@ try {
       E2E_PAYMENT_WEBHOOK: webhookUrl,
       E2E_MAIL_DIR: env.ECOM_MAIL__SINK_DIR,
       E2E_CREDIT_EMAIL: creditEmail,
+      E2E_ADMIN_TOKEN: process.env.E2E_ADMIN_TOKEN,
+      E2E_STORE_ID: process.env.E2E_STORE_ID,
     },
   });
   code = await new Promise((done) => tests.once("exit", (status) => done(status ?? 1)));

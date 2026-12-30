@@ -19,8 +19,12 @@ import { formatMoney } from "@/lib/utils/money";
 
 export const metadata = { title: "Order", robots: { index: false } };
 
-export default async function AccountOrder({ params }: { params: Promise<Region & { id: string }> }) {
+export default async function AccountOrder({ params, searchParams }: {
+  params: Promise<Region & { id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { base, locale, id } = await routeParams(params);
+  const requested = (await searchParams).returned === "1";
   const t = messagesFor(locale);
   const a = t.account;
   const order = await accountRead(base, `${base}/account/orders/${id}`, (api) => {
@@ -133,7 +137,7 @@ export default async function AccountOrder({ params }: { params: Promise<Region 
         <OrderTotals totals={order} locale={locale} t={t} />
       </Card>
       {digital && <DownloadList locale={locale} t={t} orderId={order.id} />}
-      <ReturnList order={order} locale={locale} t={t} />
+      <ReturnList order={order} locale={locale} t={t} requested={requested} />
     </AccountShell>
   );
 }

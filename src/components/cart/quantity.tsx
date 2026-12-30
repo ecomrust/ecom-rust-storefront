@@ -8,11 +8,13 @@ export function QuantityPicker({
   onChange,
   disabled,
   label,
+  max = 999,
 }: {
   value: number;
   onChange: (value: number) => void;
   disabled?: boolean;
   label?: string;
+  max?: number;
 }) {
   const { t } = useStore();
   const step = "flex size-11 cursor-pointer items-center justify-center disabled:cursor-not-allowed disabled:opacity-40";
@@ -24,7 +26,7 @@ export function QuantityPicker({
       <output aria-live="polite" className="min-w-8 text-center tabular-nums">
         {value}
       </output>
-      <button type="button" className={step} aria-label={t.product.increase} disabled={disabled || value >= 999} onClick={() => onChange(value + 1)}>
+      <button type="button" className={step} aria-label={t.product.increase} disabled={disabled || value >= max} onClick={() => onChange(value + 1)}>
         <Icon name="plus" />
       </button>
     </div>
