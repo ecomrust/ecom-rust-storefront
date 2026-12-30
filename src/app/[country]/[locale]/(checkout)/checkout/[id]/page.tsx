@@ -9,8 +9,7 @@ import { readCart, readPayment, readPlaced } from "@/lib/api/cookies";
 import { offeredMethods } from "@/lib/checkout/requirements";
 import { getConfig } from "@/lib/config";
 import { getCustomer } from "@/lib/data/account";
-import { toClientCart } from "@/lib/data/cart";
-import { orNotFound } from "@/lib/data/catalog";
+import { purchaseOrNotFound, toClientCart } from "@/lib/data/cart";
 
 export const metadata = { title: "Checkout", robots: { index: false } };
 
@@ -26,7 +25,7 @@ export default async function Checkout({ params, searchParams }: {
   if (!cookie || cookie.id !== id) notFound();
 
   const api = storeClient();
-  const cart = toClientCart(await orNotFound(api.getCart(cookie)));
+  const cart = toClientCart(await purchaseOrNotFound(api.getCart(cookie)));
   if (cart.completed_at && cart.order_id) redirect(`${base}/order-placed/${cart.order_id}`);
   if (!cart.items.length) redirect(`${base}/cart`);
   const stored = await readPayment();

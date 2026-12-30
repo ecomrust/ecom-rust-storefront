@@ -381,3 +381,48 @@ test("shows account outages, paging, and an ended session", async ({ page }) => 
   await page.goto(`${shop}/account/orders`);
   await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
 });
+
+test("stops checkout when the customer's session was revoked", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  const { cartId } = await openCheckout(page);
+  for (const [label, value] of Object.entries({ "First name": "Grace", "Last name": "Hopper", Address: "1 Main Street", City: "Denver", "Postal code": "80202" })) {
+    await page.getByLabel(label, { exact: true }).fill(value);
+  }
+  await deliverySection(page).getByRole("radio").first().check();
+  await choosePayLater(page);
+  const place = page.getByRole("button", { name: "Place order" });
+  await expect(place).toBeEnabled();
+  const cart = await cartToken(page);
+  await expect.poll(async () => (await storeApi(`/carts/${cartId}`, { token: cart.token })).delivery_method_id).toBeTruthy();
+  await control({ customer: email, revoke: true });
+  await place.click();
+  await expect(page.getByText("Your session ended. Sign in again.")).toBeVisible();
+  expect((await storeApi(`/carts/${cartId}`, { token: cart.token })).order_id).toBeNull();
+  expect((await page.context().cookies()).filter((c) => /ecom_(cart|placed|refresh)$/.test(c.name))).toHaveLength(0);
+});
+
+test("keeps a new address form open when an earlier save finishes", async ({ page }) => {
+  await registerCustomer(page, await newCustomer(page));
+  await page.goto(`${shop}/account/addresses`);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`**${shop}/account/addresses`, async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: "Add address" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add address" });
+  for (const [label, value] of Object.entries({ "First name": "Grace", "Last name": "Hopper", Address: "1 Main Street", City: "Denver", "Postal code": "80202" })) {
+    await dialog.getByLabel(label, { exact: true }).fill(value);
+  }
+  await dialog.getByRole("button", { name: "Save address" }).click();
+  await expect(dialog.getByRole("button", { name: "Saving address" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "Add address" }).click();
+  await dialog.getByLabel("Label (optional)").fill("Work");
+  release();
+  await expect(page.getByText("Address saved.")).toBeVisible();
+  await expect(dialog.getByLabel("Label (optional)")).toHaveValue("Work");
+});

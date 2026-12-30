@@ -4,14 +4,13 @@ import { StoreApiError } from "@ecom/sdk";
 const id = (n: number) => `00000000-0000-0000-0000-00000000000${n}`;
 const [cartId, methodId, deliveryId, orderId, submissionKey, shipmentId] = [1, 2, 3, 4, 5, 8].map(id);
 
-const state = vi.hoisted(() => ({ api: {} as Record<string, unknown>, placed: [] as unknown[], payment: undefined as unknown }));
+const state = vi.hoisted(() => ({ api: {} as Record<string, unknown>, placed: [] as unknown[], payment: undefined as unknown, owner: undefined as string | undefined }));
 vi.mock("@/lib/config", () => ({ getConfig: () => ({ siteUrl: "https://shop.test", devPaymentOrigin: "http://127.0.0.1:12111" }) }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/api/client", () => ({ storeClient: () => state.api }));
 vi.mock("@/lib/api/cookies", () => ({
-  readCart: async () => ({ id: "00000000-0000-0000-0000-000000000001", token: "t" }),
+  readCart: async () => ({ id: "00000000-0000-0000-0000-000000000001", token: "t", owner: state.owner }),
   readPlaced: async () => state.placed,
-  readRefresh: async () => undefined,
   recordPlaced: async (entry: unknown) => void state.placed.push(entry),
   readPayment: async () => state.payment,
   writePayment: async (entry: unknown) => void (state.payment = entry),
@@ -72,6 +71,7 @@ function fakeApi(cart: Record<string, unknown> = {}) {
 beforeEach(() => {
   state.placed = [];
   state.payment = undefined;
+  state.owner = undefined;
   vi.mocked(revalidatePath).mockClear();
 });
 
@@ -168,6 +168,32 @@ describe("hosted payment", () => {
     api.completePaymentSession.mockResolvedValueOnce(session({ status: "processing" }));
     expect(await placeOrder(input)).toEqual({ ok: true, data: { redirectUrl: `/us/en/confirm-payment/${cartId}` } });
     expect(api.createPaymentSession).not.toHaveBeenCalled();
+  });
+
+  it("places an order with a saved address longer than the form allows", async () => {
+    const long = { ...shipping_address, address1: "a".repeat(255) };
+    fakeApi({ shipping_address: { id: "x", ...long } });
+    expect(await placeOrder({ ...input, expected: { ...input.expected, shipping_address: long } })).toEqual({ ok: true, data: { orderId } });
+  });
+
+  it("attaches a customer's cart only when no payment is under way", async () => {
+    state.owner = "mine";
+    const api = Object.assign(hostedApi(), { associateCart: vi.fn(async () => ({})) });
+    state.payment = { cart_id: cartId, session_id: sessionId, key: submissionKey };
+    api.completePaymentSession.mockResolvedValueOnce(session({ status: "processing" }));
+    expect(await placeOrder(input)).toEqual({ ok: true, data: { redirectUrl: `/us/en/confirm-payment/${cartId}` } });
+    expect(api.associateCart).not.toHaveBeenCalled();
+
+    state.payment = undefined;
+    const processing = Object.assign(fakeApi({ payments: [{ status: "processing" }] }), { associateCart: vi.fn(async () => ({})) });
+    await placeOrder(input);
+    expect(processing.associateCart).not.toHaveBeenCalled();
+
+    state.placed = [];
+    const open = Object.assign(fakeApi(), { associateCart: vi.fn(async () => ({})) });
+    expect(await placeOrder(input)).toEqual({ ok: true, data: { orderId } });
+    expect(open.associateCart).toHaveBeenCalledTimes(1);
+    expect(state.placed[0]).toMatchObject({ owner: "mine" });
   });
 });
 

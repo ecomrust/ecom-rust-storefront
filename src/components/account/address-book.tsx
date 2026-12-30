@@ -29,7 +29,7 @@ const known = new Set(["label_taken", "invalid_token", "authentication_required"
 export function AddressBook({ addresses, country }: { addresses: SavedAddress[]; country: string }) {
   const { t } = useStore();
   const a = t.account;
-  const [editing, setEditing] = useState<SavedAddress | "new" | null>(null);
+  const [editing, setEditing] = useState<{ target: SavedAddress | "new" } | null>(null);
   const [removing, setRemoving] = useState<SavedAddress | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,7 +48,7 @@ export function AddressBook({ addresses, country }: { addresses: SavedAddress[];
 
   const open = (target: SavedAddress | "new") => {
     setStatus("");
-    setEditing(target);
+    setEditing({ target });
   };
 
   return (
@@ -94,14 +94,15 @@ export function AddressBook({ addresses, country }: { addresses: SavedAddress[];
       ) : (
         <EmptyState copy={t.empty.addresses} />
       )}
-      <Dialog open={editing !== null} onClose={() => setEditing(null)} title={editing === "new" ? a.addAddress : a.editAddress} closeLabel={a.closeForm}>
+      <Dialog open={editing !== null} onClose={() => setEditing(null)} title={editing?.target === "new" ? a.addAddress : a.editAddress} closeLabel={a.closeForm}>
         {editing && (
           <AddressEditor
-            address={editing === "new" ? undefined : editing}
+            address={editing.target === "new" ? undefined : editing.target}
             country={country}
             first={!addresses.length}
             onSaved={() => {
-              setEditing(null);
+              // A save that finishes late closes only its own editor.
+              setEditing((open) => (open === editing ? null : open));
               setStatus(a.addressSaved);
             }}
           />

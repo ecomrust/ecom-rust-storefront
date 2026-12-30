@@ -6,7 +6,7 @@ import { StoreApiError, type SavedAddress, type Session } from "@ecom/sdk";
 import { defaultRegion, prefix } from "@/i18n/routing";
 import { passwordValid, returnPath } from "@/lib/account";
 import { storeClient } from "@/lib/api/client";
-import { clearedSession, clearCart, readCart, readRefresh, sessionCookies, writeCookies } from "@/lib/api/cookies";
+import { adoptGuestPurchases, clearedPurchases, clearedSession, clearCart, readCart, readRefresh, readSession, sessionCookies, writeCookies } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
 import { attachCart } from "@/lib/api/session";
 import { emailValid } from "@/lib/checkout/input";
@@ -20,14 +20,24 @@ const base = () => prefix(defaultRegion());
 const revalidate = () => revalidatePath("/[country]/[locale]", "layout");
 
 async function start(session: Session, next?: string, email?: string): Promise<ActionResult<string>> {
-  await writeCookies(sessionCookies(session));
-  const cart = await readCart();
-  if (cart) {
-    try {
-      await attachCart(storeClient(), cart, email);
-    } catch (error) {
-      // Signing in still succeeds; a cart that belongs to someone else is dropped.
-      if (error instanceof StoreApiError && (error.code === "cart_already_assigned" || error.status === 404)) await clearCart();
+  const api = storeClient();
+  const previous = await readSession();
+  const owner = crypto.randomUUID();
+  if (previous) {
+    // Nothing of an earlier session carries over into this one.
+    await api.logout(previous.token).catch(() => undefined);
+    await writeCookies([...clearedPurchases(), ...sessionCookies(session, owner)]);
+  } else {
+    await adoptGuestPurchases(owner);
+    await writeCookies(sessionCookies(session, owner));
+    const cart = await readCart();
+    if (cart) {
+      try {
+        await attachCart(api, cart, email);
+      } catch (error) {
+        // Signing in still succeeds; a cart that belongs to someone else is dropped.
+        if (error instanceof StoreApiError && (error.code === "cart_already_assigned" || error.status === 404)) await clearCart();
+      }
     }
   }
   revalidate();

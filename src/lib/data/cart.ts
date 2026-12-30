@@ -1,4 +1,5 @@
 import "server-only";
+import { notFound } from "next/navigation";
 import { cache } from "react";
 import { StoreApiError, type Cart } from "@ecom/sdk";
 import { storeClient } from "@/lib/api/client";
@@ -10,6 +11,8 @@ export function toClientCart(cart: Cart & { token?: string | null }): Cart {
 }
 
 export const isNotFound = (error: unknown) => error instanceof StoreApiError && error.status === 404;
+/** A purchase whose customer session ended is gone for this browser. */
+export const isGone = (error: unknown) => isNotFound(error) || (error instanceof StoreApiError && error.code === "invalid_token");
 
 /** The open cart of this browser, without its token. */
 export const getCart = cache(async (): Promise<Cart | null> => {
@@ -19,22 +22,31 @@ export const getCart = cache(async (): Promise<Cart | null> => {
     const cart = await storeClient().getCart(cookie);
     return cart.completed_at ? null : toClientCart(cart);
   } catch (error) {
-    if (isNotFound(error)) return null;
+    if (isGone(error)) return null;
     throw error;
   }
 });
 
 /** Finds the token that bought `orderId`, including when completion's response was lost. */
-export async function purchaseToken(orderId: string): Promise<string | undefined> {
+export async function purchaseToken(orderId: string): Promise<{ token: string; owner?: string } | undefined> {
   const placed = (await readPlaced()).find((entry) => entry.id === orderId);
-  if (placed) return placed.token;
+  if (placed) return { token: placed.token, owner: placed.owner };
   const cookie = await readCart();
   if (!cookie) return undefined;
   try {
     const cart = await storeClient().getCart(cookie);
-    return cart.completed_at && cart.order_id === orderId ? cookie.token : undefined;
+    return cart.completed_at && cart.order_id === orderId ? { token: cookie.token, owner: cookie.owner } : undefined;
   } catch (error) {
-    if (isNotFound(error)) return undefined;
+    if (isGone(error)) return undefined;
+    throw error;
+  }
+}
+
+export async function purchaseOrNotFound<T>(pending: Promise<T>): Promise<T> {
+  try {
+    return await pending;
+  } catch (error) {
+    if (isGone(error)) notFound();
     throw error;
   }
 }

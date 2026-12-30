@@ -10,7 +10,7 @@ export interface StoreClientOptions {
   /** Resolves the shopper's address for each call, so one shared client can serve every request. */
   buyerIp?: () => Promise<string | undefined>;
   /** Resolves the signed-in customer's access token for purchase and account calls. */
-  accessToken?: () => Promise<string | undefined>;
+  accessToken?: (owner?: string) => Promise<string | undefined>;
   /** Answers a rejected access token with a fresh one, so the call is retried once. */
   refreshAccess?: (rejected: string) => Promise<string | undefined>;
 }
@@ -20,6 +20,8 @@ export interface CartAuth {
   id: string;
   token: string;
   idempotencyKey?: string;
+  /** The customer session this cart belongs to. */
+  owner?: string;
 }
 
 export interface ProductQuery {
@@ -50,6 +52,7 @@ interface Call {
   idempotencyKey?: string;
   /** Whether the call needs the customer's access token. */
   customer?: boolean;
+  owner?: string;
   buyerIp?: string;
 }
 
@@ -75,7 +78,8 @@ export class StoreClient {
   async request<R>(method: Method, path: string, call: Call = {}): Promise<R> {
     // The kernel ignores Idempotency-Key here, and a repeated refresh would revoke the session.
     const auth = path.startsWith("/auth/");
-    const bearer = !auth && (call.customer || call.token) ? await this.#accessToken?.() : undefined;
+    const bearer = !auth && (call.customer || call.owner) ? await this.#accessToken?.(call.owner) : undefined;
+    if (call.owner && !bearer) throw new StoreApiError(401, "invalid_token", "The session ended");
     const idempotencyKey = method === "GET" ? undefined : (call.idempotencyKey ?? crypto.randomUUID());
     const send = (access?: string) => this.#send<R>(method, path, { ...call, idempotencyKey }, auth, access);
     try {
@@ -84,8 +88,6 @@ export class StoreClient {
       if (!bearer || !(error instanceof StoreApiError) || error.status !== 401 || error.code !== "invalid_token") throw error;
       const fresh = await this.#refreshAccess?.(bearer);
       if (fresh) return send(fresh);
-      // A cart token still authorizes the purchase after the session ended.
-      if (!call.customer) return send();
       throw error;
     }
   }
@@ -145,6 +147,7 @@ export class StoreClient {
       body,
       token: auth.token,
       idempotencyKey: auth.idempotencyKey,
+      owner: auth.owner,
     });
   }
 
@@ -177,11 +180,11 @@ export class StoreClient {
 
   updateCart = (auth: CartAuth, patch: T.CartUpdate) =>
     patch.shipping_address_id
-      ? this.request<T.Cart>("PATCH", `/carts/${seg(auth.id)}`, { body: patch, token: auth.token, idempotencyKey: auth.idempotencyKey, customer: true })
+      ? this.request<T.Cart>("PATCH", `/carts/${seg(auth.id)}`, { body: patch, token: auth.token, idempotencyKey: auth.idempotencyKey, owner: auth.owner, customer: true })
       : this.#cart<T.Cart>("PATCH", auth, "", patch);
 
   associateCart = (auth: CartAuth) =>
-    this.request<T.Cart>("POST", `/carts/${seg(auth.id)}/associate`, { body: {}, token: auth.token, idempotencyKey: auth.idempotencyKey, customer: true });
+    this.request<T.Cart>("POST", `/carts/${seg(auth.id)}/associate`, { body: {}, token: auth.token, idempotencyKey: auth.idempotencyKey, owner: auth.owner, customer: true });
 
   selectDeliveryRate = (auth: CartAuth, fulfillmentId: string, rateId: string) =>
     this.#cart<T.Cart>("PATCH", auth, `/fulfillments/${seg(fulfillmentId)}`, { selected_delivery_rate_id: rateId });
@@ -221,10 +224,10 @@ export class StoreClient {
   completeCart = (auth: CartAuth, expectedTotal: T.Decimal) =>
     this.#cart<T.Completed>("POST", auth, "/complete", { expected_total: expectedTotal });
 
-  getOrder = (id: string, token: string) => this.request<T.Order>("GET", `/orders/${seg(id)}`, { token });
+  getOrder = (id: string, token: string, owner?: string) => this.request<T.Order>("GET", `/orders/${seg(id)}`, { token, owner });
 
-  cancelOrder = (id: string, token: string, idempotencyKey?: string) =>
-    this.request<T.Order>("POST", `/orders/${seg(id)}/cancel`, { body: {}, token, idempotencyKey });
+  cancelOrder = (id: string, token: string, idempotencyKey?: string, owner?: string) =>
+    this.request<T.Order>("POST", `/orders/${seg(id)}/cancel`, { body: {}, token, idempotencyKey, owner });
 
   register = (body: T.RegisterRequest) => this.request<T.Session>("POST", "/auth/register", { body });
 

@@ -1,21 +1,27 @@
 import "server-only";
+import { StoreApiError } from "@ecom/sdk";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import type { Session } from "@ecom/sdk/types";
 import { getConfig } from "@/lib/config";
 
-export interface CartCookie {
+/** The customer session a purchase cookie belongs to; absent for guests. */
+interface Owned {
+  owner?: string;
+}
+
+export interface CartCookie extends Owned {
   id: string;
   token: string;
 }
 
-export interface PlacedCookie {
+export interface PlacedCookie extends Owned {
   cart_id: string;
   id: string;
   token: string;
 }
 
-export interface PaymentCookie {
+export interface PaymentCookie extends Owned {
   cart_id: string;
   session_id: string;
   /** The submission key the session was opened with, reused to complete its cart. */
@@ -56,28 +62,17 @@ async function write(base: string, value: unknown, maxAge: number) {
   });
 }
 
-export const readCart = () => read<CartCookie>("ecom_cart");
-export const writeCart = ({ id, token }: CartCookie) => write("ecom_cart", { id, token }, 30 * DAY);
-export const clearCart = () => write("ecom_cart", null, 0);
-
-export const readPayment = async () => (await read<PaymentCookie>("ecom_payment")) ?? undefined;
-export const writePayment = (payment: PaymentCookie) => write("ecom_payment", payment, 30 * DAY);
-
-export async function readPlaced(): Promise<PlacedCookie[]> {
-  return (await read<PlacedCookie[]>("ecom_placed")) ?? [];
-}
-
-/** Keeps the purchasing session's token so the confirmation page survives a reload. */
-export async function recordPlaced(placed: PlacedCookie) {
-  const others = (await readPlaced()).filter((entry) => entry.id !== placed.id);
-  await write("ecom_placed", [placed, ...others].slice(0, 5), 7 * DAY);
-  await clearCart();
-}
-
 export interface AccessCookie {
   token: string;
   /** Unix seconds. */
   expires: number;
+}
+
+export interface RefreshCookie {
+  token: string;
+  customer: string;
+  /** Stays the same across refreshes and names this session's purchase cookies. */
+  owner: string;
 }
 
 export interface CookieWrite {
@@ -100,22 +95,42 @@ const cookie = (base: string, value: unknown, maxAge: number): CookieWrite => ({
   maxAge,
 });
 
+type Jar = { get(name: string): { value: string } | undefined };
+
 /** Reads a signed cookie from any cookie jar, including the proxy's request. */
-export function cookieIn<T>(jar: { get(name: string): { value: string } | undefined }, base: string): T | undefined {
+export function cookieIn<T>(jar: Jar, base: string): T | undefined {
   return verify<T>(jar.get(name(base))?.value, getConfig().cookieSecret) ?? undefined;
 }
 
 export const ACCESS = "ecom_access";
 export const REFRESH = "ecom_refresh";
+const PURCHASES = ["ecom_cart", "ecom_payment", "ecom_placed"];
 
-export const sessionCookies = (session: Session): CookieWrite[] => [
+export const refreshIn = (jar: Jar) => {
+  const found = cookieIn<RefreshCookie>(jar, REFRESH);
+  return found?.token && found.owner ? found : undefined;
+};
+
+export const sessionCookies = (session: Session, owner: string = crypto.randomUUID()): CookieWrite[] => [
   cookie(ACCESS, { token: session.access_token, expires: Math.floor(Date.now() / 1000) + session.expires_in }, session.expires_in),
-  cookie(REFRESH, session.refresh_token, 14 * DAY),
+  cookie(REFRESH, { token: session.refresh_token, customer: session.customer_id, owner }, 14 * DAY),
 ];
 
+export const clearedPurchases = (): CookieWrite[] => PURCHASES.map((base) => cookie(base, null, 0));
+
 /** Ends the session and drops the purchases this browser held for it. */
-export const clearedSession = (): CookieWrite[] =>
-  [ACCESS, REFRESH, "ecom_cart", "ecom_payment", "ecom_placed"].map((base) => cookie(base, null, 0));
+export const clearedSession = (): CookieWrite[] => [ACCESS, REFRESH].map((base) => cookie(base, null, 0)).concat(clearedPurchases());
+
+const belongs = (entry: Owned, owner: string | undefined) => entry.owner === owner;
+
+/** Purchase cookies left by a session that is gone. */
+export function stalePurchases(jar: Jar): CookieWrite[] {
+  const owner = refreshIn(jar)?.owner;
+  return PURCHASES.filter((base) => {
+    const found = cookieIn<Owned | Owned[]>(jar, base);
+    return found !== undefined && [found].flat().some((entry) => !belongs(entry, owner));
+  }).map((base) => cookie(base, null, 0));
+}
 
 export async function writeCookies(writes: CookieWrite[]) {
   const jar = await cookies();
@@ -123,4 +138,56 @@ export async function writeCookies(writes: CookieWrite[]) {
 }
 
 export const readAccess = async () => (await read<AccessCookie>(ACCESS)) ?? undefined;
-export const readRefresh = async () => (await read<string>(REFRESH)) ?? undefined;
+export const readSession = async () => refreshIn(await cookies());
+export const readRefresh = async () => (await readSession())?.token;
+
+async function owned<T extends Owned>(base: string): Promise<T | undefined> {
+  const jar = await cookies();
+  const found = cookieIn<T>(jar, base);
+  return found && belongs(found, refreshIn(jar)?.owner) ? found : undefined;
+}
+
+/** Refuses to store a purchase for a session that ended during this request. */
+async function keep<T extends Owned>(entry: T): Promise<T> {
+  const owner = (await readSession())?.owner;
+  if (!belongs(entry, owner)) throw new StoreApiError(401, "invalid_token", "The session ended");
+  return entry;
+}
+
+export const readCart = () => owned<CartCookie>("ecom_cart");
+export const writeCart = async ({ id, token, owner }: CartCookie) => write("ecom_cart", await keep({ id, token, owner }), 30 * DAY);
+export const clearCart = () => write("ecom_cart", null, 0);
+
+export const readPayment = () => owned<PaymentCookie>("ecom_payment");
+export const writePayment = async (payment: PaymentCookie) => write("ecom_payment", await keep(payment), 30 * DAY);
+
+export async function readPlaced(): Promise<PlacedCookie[]> {
+  const jar = await cookies();
+  const owner = refreshIn(jar)?.owner;
+  return (cookieIn<PlacedCookie[]>(jar, "ecom_placed") ?? []).filter((entry) => belongs(entry, owner));
+}
+
+/** Keeps the purchasing session's token so the confirmation page survives a reload. */
+export async function recordPlaced(placed: PlacedCookie) {
+  await keep(placed);
+  const others = (await readPlaced()).filter((entry) => entry.id !== placed.id);
+  await write("ecom_placed", [placed, ...others].slice(0, 5), 7 * DAY);
+  await clearCart();
+}
+
+/** Ties a guest's purchases to the session that guest just started. */
+export async function adoptGuestPurchases(owner: string) {
+  const jar = await cookies();
+  const guest = <T extends Owned>(base: string) => {
+    const found = cookieIn<T>(jar, base);
+    return found && found.owner === undefined ? found : undefined;
+  };
+  const cart = guest<CartCookie>("ecom_cart");
+  const payment = guest<PaymentCookie>("ecom_payment");
+  const placed = (cookieIn<PlacedCookie[]>(jar, "ecom_placed") ?? []).filter((entry) => entry.owner === undefined);
+  await writeCookies([
+    cart ? cookie("ecom_cart", { ...cart, owner }, 30 * DAY) : cookie("ecom_cart", null, 0),
+    payment ? cookie("ecom_payment", { ...payment, owner }, 30 * DAY) : cookie("ecom_payment", null, 0),
+    placed.length ? cookie("ecom_placed", placed.map((entry) => ({ ...entry, owner })), 7 * DAY) : cookie("ecom_placed", null, 0),
+  ]);
+}

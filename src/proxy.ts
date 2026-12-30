@@ -3,7 +3,7 @@ import { signInHref } from "@/lib/account";
 import { getConfig } from "@/lib/config";
 import { defaultRegion, prefix } from "@/i18n/routing";
 import { forwardedAddress, storeClient } from "@/lib/api/client";
-import { ACCESS, cookieIn, REFRESH, type AccessCookie, type CookieWrite } from "@/lib/api/cookies";
+import { ACCESS, cookieIn, refreshIn, stalePurchases, type AccessCookie, type CookieWrite } from "@/lib/api/cookies";
 import { expiring, refreshWrites } from "@/lib/api/session";
 
 export async function proxy(request: NextRequest) {
@@ -21,18 +21,22 @@ export async function proxy(request: NextRequest) {
     return redirect;
   }
   let writes: CookieWrite[] = [];
-  const refresh = cookieIn<string>(request.cookies, REFRESH);
-  if (refresh && expiring(cookieIn<AccessCookie>(request.cookies, ACCESS))) {
-    const buyer = forwardedAddress(request.headers.get("x-forwarded-for"), getConfig().trustedProxyHops);
-    ({ writes } = await refreshWrites(storeClient(), refresh, buyer));
-    for (const { name, value, maxAge } of writes) {
+  const apply = (next: CookieWrite[]) => {
+    for (const { name, value, maxAge } of next) {
       if (maxAge) request.cookies.set(name, value);
       else request.cookies.delete(name);
     }
+    writes = [...writes, ...next];
+  };
+  const refresh = refreshIn(request.cookies);
+  if (refresh && expiring(cookieIn<AccessCookie>(request.cookies, ACCESS))) {
+    const buyer = forwardedAddress(request.headers.get("x-forwarded-for"), getConfig().trustedProxyHops);
+    apply((await refreshWrites(storeClient(), refresh, buyer)).writes);
   }
+  apply(stalePurchases(request.cookies));
   const rest = pathname.slice(base.length);
   const guarded = rest.startsWith("/account/") && !["/account/register", "/account/forgot-password", "/account/reset-password"].includes(rest);
-  if (guarded && request.method === "GET" && !cookieIn<string>(request.cookies, REFRESH)) {
+  if (guarded && request.method === "GET" && !refreshIn(request.cookies)) {
     const redirect = NextResponse.redirect(new URL(signInHref(base, `${pathname}${request.nextUrl.search}`), request.url));
     for (const write of writes) redirect.cookies.set(write);
     return redirect;

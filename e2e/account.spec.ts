@@ -79,6 +79,7 @@ test("resets a password from the emailed link", async ({ page }) => {
   await expectNoOverflow(page);
 
   const link = await resetLink(email);
+  await addFirstProduct(page);
   const response = await page.goto(link);
   expect(response!.headers()["referrer-policy"]).toBe("no-referrer");
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
@@ -86,8 +87,19 @@ test("resets a password from the emailed link", async ({ page }) => {
   await expectNoOverflow(page);
   const changed = `${password} again`;
   await page.getByLabel("New password", { exact: true }).fill(changed);
+  await page.getByRole("link", { name: /Open cart/ }).click();
+  await page.getByRole("dialog", { name: "Cart" }).getByRole("button", { name: "Increase quantity" }).click();
+  await expect(page.getByTestId("cart-count")).toHaveText("2");
+  await page.getByRole("button", { name: "Close cart" }).click();
+  await expect(page).toHaveURL(new RegExp(`${shop}/account/reset-password$`));
+  await expect(page.getByLabel("New password", { exact: true })).toHaveValue(changed);
+  const posts: string[] = [];
+  page.on("request", (request) => request.method() === "POST" && posts.push(request.url()));
   await page.getByRole("button", { name: "Reset password" }).click();
   await expect(page.getByText("Your password was changed and you are signed in.")).toBeVisible();
+  expect(posts.length).toBeGreaterThan(0);
+  expect(posts.filter((url) => url.includes("token="))).toEqual([]);
+  await expect(page.getByTestId("cart-count")).toHaveText("2");
 
   await signOutCustomer(page);
   await page.goto(link);
@@ -190,4 +202,51 @@ test("returns to checkout after signing in from it", async ({ page }) => {
   await expect(page).toHaveURL(new RegExp(`/checkout/${cartId}$`));
   await expect(page.getByText(email)).toBeVisible();
   await expect(page.getByLabel("Address", { exact: true })).toHaveValue("");
+});
+
+async function placeAsCustomer(page: Page) {
+  await openCheckout(page);
+  for (const [label, value] of Object.entries({ "First name": "Grace", "Last name": "Hopper", Address: "1 Main Street", City: "Denver", "Postal code": "80202" })) {
+    await page.getByLabel(label, { exact: true }).fill(value);
+  }
+  await deliverySection(page).getByRole("radio").first().check();
+  await choosePayLater(page);
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByTestId("order-number")).toBeVisible();
+  return page.url().split("/").at(-1)!;
+}
+
+test("hides a customer's purchases once the session cookie is gone", async ({ page }) => {
+  await registerCustomer(page, await newCustomer(page));
+  const orderId = await placeAsCustomer(page);
+  const { cartId } = await openCheckout(page);
+  await page.context().clearCookies({ name: /ecom_(access|refresh)$/ });
+  await page.goto(`${shop}/checkout/${cartId}`);
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  await page.goto(`${shop}/order-placed/${orderId}`);
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  await page.goto(shop);
+  await expect(page.getByTestId("cart-count")).toHaveCount(0);
+});
+
+test("drops an earlier customer's purchases when another customer signs in", async ({ page }) => {
+  const second = await newCustomer(page);
+  await registerCustomer(page, second);
+  await signOutCustomer(page);
+  await page.goto(`${shop}/account/forgot-password`);
+  await page.getByLabel("Email", { exact: true }).fill(second);
+  await page.getByRole("button", { name: "Send reset link" }).click();
+  const link = await resetLink(second);
+
+  await registerCustomer(page, await newCustomer(page));
+  const orderId = await placeAsCustomer(page);
+  const first = (await page.context().cookies()).find((c) => c.name.endsWith("ecom_refresh"))!;
+  const { token } = JSON.parse(Buffer.from(first.value.split(".")[0], "base64url").toString());
+  await page.goto(link);
+  await page.getByLabel("New password", { exact: true }).fill(`${password} again`);
+  await page.getByRole("button", { name: "Reset password" }).click();
+  await expect(page.getByText(second)).toBeVisible();
+  await page.goto(`${shop}/order-placed/${orderId}`);
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  await expect(storeApi("/auth/refresh", { method: "POST", body: { refresh_token: token } })).rejects.toThrow("401");
 });

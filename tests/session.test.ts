@@ -11,7 +11,11 @@ vi.mock("next/headers", () => ({
   headers: async () => new Headers(),
   cookies: async () => ({
     get: (name: string) => (jar.has(name) ? { value: jar.get(name)! } : undefined),
-    set: (c: { name: string; value: string; maxAge: number }) => (c.maxAge ? jar.set(c.name, c.value) : jar.delete(c.name)),
+    set: (c: { name: string; value: string; maxAge: number } | string, value?: string, options?: { maxAge: number }) => {
+      const { name, value: v, maxAge } = typeof c === "string" ? { name: c, value: value!, maxAge: options!.maxAge } : c;
+      if (maxAge) jar.set(name, v);
+      else jar.delete(name);
+    },
   }),
 }));
 vi.mock("@/lib/api/client", async (original) => ({ ...(await original<typeof import("@/lib/api/client")>()), storeClient: () => api }));
@@ -42,8 +46,9 @@ describe("customer session", () => {
     const old = tokens();
     const next = tokens();
     api.refreshSession.mockResolvedValue(next);
-    const both = await Promise.all([session.refreshWrites(client(), old.refresh_token), session.refreshWrites(client(), old.refresh_token)]);
-    const late = await session.refreshWrites(client(), old.refresh_token);
+    const refresh = { token: old.refresh_token, customer: "c", owner: "o" };
+    const both = await Promise.all([session.refreshWrites(client(), refresh), session.refreshWrites(client(), refresh)]);
+    const late = await session.refreshWrites(client(), refresh);
     expect(api.refreshSession).toHaveBeenCalledTimes(1);
     expect([...both, late].every((r) => r.session === next)).toBe(true);
   });
@@ -75,7 +80,7 @@ describe("customer session", () => {
     expect(await session.inAction(() => session.currentAccess(client))).toBeUndefined();
     expect(await cookies.readRefresh()).toBe(old.refresh_token);
     api.refreshSession.mockRejectedValueOnce(new StoreApiError(401, "invalid_refresh_token", ""));
-    expect(await session.inAction(() => session.currentAccess(client))).toBeUndefined();
+    await expect(session.inAction(() => session.currentAccess(client))).rejects.toMatchObject({ code: "invalid_token" });
     expect(await cookies.readRefresh()).toBeUndefined();
   });
 
@@ -92,5 +97,65 @@ describe("customer session", () => {
     expect(forwarded).toContain("ecom_access=");
     expect(forwarded).not.toContain(refresh.value);
     expect(response.cookies.get("ecom_refresh")?.httpOnly).toBe(true);
+  });
+});
+
+describe("purchase cookies", () => {
+  const purchases = async (owner?: string) => {
+    await cookies.writePayment({ cart_id: "k", session_id: "s", key: "x", owner });
+    await cookies.recordPlaced({ cart_id: "k", id: "o", token: "t", owner });
+    await cookies.writeCart({ id: "k", token: "t", owner });
+  };
+  const visible = async () => [Boolean(await cookies.readCart()), Boolean(await cookies.readPayment()), (await cookies.readPlaced()).length];
+
+  it("belong only to the session that stored them", async () => {
+    await store(tokens());
+    const { owner } = (await cookies.readSession())!;
+    await purchases(owner);
+    expect(await visible()).toEqual([true, true, 1]);
+    const refresh = jar.get("ecom_refresh")!;
+    jar.delete("ecom_refresh");
+    expect(await visible()).toEqual([false, false, 0]);
+    await store(tokens());
+    expect(await visible()).toEqual([false, false, 0]);
+    jar.set("ecom_refresh", refresh);
+    expect(await visible()).toEqual([true, true, 1]);
+  });
+
+  it("keep their owner across a refresh", async () => {
+    await store(tokens(60));
+    const { owner } = (await cookies.readSession())!;
+    await purchases(owner);
+    api.refreshSession.mockResolvedValue(tokens());
+    await session.inAction(() => session.currentAccess(client, owner));
+    expect(await visible()).toEqual([true, true, 1]);
+  });
+
+  it("cannot be used or written once the session ended", async () => {
+    await store(tokens());
+    const { owner } = (await cookies.readSession())!;
+    const access = (await cookies.readAccess())!.token;
+    api.refreshSession.mockRejectedValueOnce(new StoreApiError(401, "invalid_refresh_token", ""));
+    expect(await session.inAction(() => session.renewedAccess(client, access))).toBeUndefined();
+    await expect(session.currentAccess(client, owner)).rejects.toMatchObject({ code: "invalid_token" });
+    await expect(cookies.recordPlaced({ cart_id: "k", id: "o", token: "t", owner })).rejects.toMatchObject({ code: "invalid_token" });
+    await expect(cookies.writePayment({ cart_id: "k", session_id: "s", key: "x", owner })).rejects.toMatchObject({ code: "invalid_token" });
+    expect(jar.size).toBe(0);
+  });
+
+  it("move from a guest to the session that guest starts", async () => {
+    await purchases();
+    await cookies.adoptGuestPurchases("mine");
+    await cookies.writeCookies(cookies.sessionCookies(tokens(), "mine"));
+    expect(await visible()).toEqual([true, true, 1]);
+    expect((await cookies.readCart())!.owner).toBe("mine");
+  });
+
+  it("are cleared by the proxy after their session expired", async () => {
+    await store(tokens());
+    await purchases((await cookies.readSession())!.owner);
+    const cookie = [...jar].filter(([name]) => name !== "ecom_refresh").map(([name, value]) => `${name}=${value}`).join("; ");
+    const response = await proxy(new NextRequest("http://shop.test/us/en/cart", { headers: { cookie } }));
+    for (const name of ["ecom_cart", "ecom_payment", "ecom_placed"]) expect(response.cookies.get(name)?.maxAge).toBe(0);
   });
 });

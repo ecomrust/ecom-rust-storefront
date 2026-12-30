@@ -4,6 +4,8 @@ const config: NextConfig = {
   agentRules: false,
   poweredByHeader: false,
   experimental: { agentUpgrade: false },
+  // Development logs would otherwise show passwords and reset tokens.
+  logging: { serverFunctions: false, incomingRequests: { ignore: [/reset-password/] } },
   async headers() {
     return [
       {

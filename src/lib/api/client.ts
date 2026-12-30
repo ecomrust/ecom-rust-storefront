@@ -32,7 +32,7 @@ export function storeClient(): StoreClient {
     baseUrl: apiUrl,
     apiKey,
     buyerIp: () => buyerIp(trustedProxyHops),
-    accessToken: () => currentAccess(storeClient),
+    accessToken: (owner) => currentAccess(storeClient, owner),
     refreshAccess: (rejected) => renewedAccess(storeClient, rejected),
   }));
 }

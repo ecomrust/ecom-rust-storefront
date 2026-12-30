@@ -35,7 +35,10 @@ export function AuthForm({ kind, next, token: initialToken }: { kind: Kind; next
   const busy = useRef(false);
 
   useEffect(() => {
-    if (kind === "reset" && window.location.search) window.history.replaceState(window.history.state, "", window.location.pathname);
+    if (kind === "reset" && window.location.search) {
+      // A null state lets Next.js adopt the clean URL as its own.
+      window.history.replaceState(null, "", window.location.pathname);
+    }
   }, [kind]);
 
   const copy = {

@@ -121,10 +121,11 @@ describe("StoreClient", () => {
     });
     await client.getStore();
     await client.login("a@b.co", "password");
-    await client.getCart({ id: "c", token: "t" });
+    await client.getCart({ id: "c", token: "t", owner: "o" });
     await client.getCustomer();
-    await client.associateCart({ id: "c", token: "t" });
-    expect(calls.map((c) => header(c.init, "authorization"))).toEqual([undefined, undefined, "Bearer access", "Bearer access", "Bearer access"]);
+    await client.associateCart({ id: "c", token: "t", owner: "o" });
+    await client.getCart({ id: "c", token: "t" });
+    expect(calls.map((c) => header(c.init, "authorization"))).toEqual([undefined, undefined, "Bearer access", "Bearer access", "Bearer access", undefined]);
     expect(header(calls[4].init, "x-ecom-cart-token")).toBe("t");
   });
 
@@ -142,9 +143,11 @@ describe("StoreClient", () => {
       }) as typeof fetch,
     });
     await client("new").getCustomer();
-    await client().getCart({ id: "c", token: "t" });
+    await expect(client().getCart({ id: "c", token: "t", owner: "o" })).rejects.toMatchObject({ code: "invalid_token" });
+    await expect(client().getOrder("x", "t", "o")).rejects.toMatchObject({ code: "invalid_token" });
     await expect(client().getCustomer()).rejects.toMatchObject({ code: "invalid_token" });
-    expect(seen).toEqual(["Bearer old", "Bearer new", "Bearer old", undefined, "Bearer old"]);
+    expect(seen).toEqual(["Bearer old", "Bearer new", "Bearer old", "Bearer old", "Bearer old"]);
+    await expect(recorder().client.getCart({ id: "c", token: "t", owner: "o" })).rejects.toMatchObject({ code: "invalid_token" });
   });
 
   it("accepts an empty 204 response", async () => {

@@ -31,3 +31,11 @@ it("links only web tracking addresses", () => {
 it("formats an address without blank lines", () => {
   expect(addressLines({ first_name: "A", last_name: "B", address1: "1 Main", city: "C", postal_code: "9", country_code: "US" })).toEqual(["A B", "1 Main", "C, 9", "US"]);
 });
+
+it("keeps passwords and reset tokens out of development logs", async () => {
+  const { default: config } = await import("../next.config");
+  const logging = config.logging || {};
+  expect(logging.serverFunctions).toBe(false);
+  const ignore = typeof logging.incomingRequests === "object" ? (logging.incomingRequests.ignore ?? []) : [];
+  expect(ignore.some((pattern) => pattern.test("/us/en/account/reset-password?token=abc"))).toBe(true);
+});
