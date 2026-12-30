@@ -6,7 +6,7 @@ import { StoreApiError, type SavedAddress, type Session } from "@ecom/sdk";
 import { defaultRegion, prefix } from "@/i18n/routing";
 import { passwordValid, returnPath } from "@/lib/account";
 import { storeClient } from "@/lib/api/client";
-import { adoptGuestPurchases, clearedPurchases, clearedSession, clearCart, readCart, readRefresh, readSession, sessionCookies, writeCookies } from "@/lib/api/cookies";
+import { adoptGuestPurchases, clearedPurchases, clearedSession, clearCart, clearEnded, readCart, readRefresh, readSession, sessionCookies, writeCookies } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
 import { attachCart } from "@/lib/api/session";
 import { emailValid } from "@/lib/checkout/input";
@@ -23,6 +23,7 @@ async function start(session: Session, next?: string, email?: string): Promise<A
   const api = storeClient();
   const previous = await readSession();
   const owner = crypto.randomUUID();
+  await clearEnded();
   if (previous) {
     // Nothing of an earlier session carries over into this one.
     await api.logout(previous.token).catch(() => undefined);

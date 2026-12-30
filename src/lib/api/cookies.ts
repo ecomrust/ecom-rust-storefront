@@ -70,7 +70,6 @@ export interface AccessCookie {
 
 export interface RefreshCookie {
   token: string;
-  customer: string;
   /** Stays the same across refreshes and names this session's purchase cookies. */
   owner: string;
 }
@@ -104,6 +103,7 @@ export function cookieIn<T>(jar: Jar, base: string): T | undefined {
 
 export const ACCESS = "ecom_access";
 export const REFRESH = "ecom_refresh";
+const ENDED = "ecom_ended";
 const PURCHASES = ["ecom_cart", "ecom_payment", "ecom_placed"];
 
 export const refreshIn = (jar: Jar) => {
@@ -113,13 +113,22 @@ export const refreshIn = (jar: Jar) => {
 
 export const sessionCookies = (session: Session, owner: string = crypto.randomUUID()): CookieWrite[] => [
   cookie(ACCESS, { token: session.access_token, expires: Math.floor(Date.now() / 1000) + session.expires_in }, session.expires_in),
-  cookie(REFRESH, { token: session.refresh_token, customer: session.customer_id, owner }, 14 * DAY),
+  cookie(REFRESH, { token: session.refresh_token, owner }, 14 * DAY),
 ];
 
 export const clearedPurchases = (): CookieWrite[] => PURCHASES.map((base) => cookie(base, null, 0));
 
 /** Ends the session and drops the purchases this browser held for it. */
 export const clearedSession = (): CookieWrite[] => [ACCESS, REFRESH].map((base) => cookie(base, null, 0)).concat(clearedPurchases());
+
+/** Remembers which checkout an ended session left, so that page can say why it closed. */
+export function endedSession(jar: Jar): CookieWrite[] {
+  const cart = cookieIn<CartCookie>(jar, "ecom_cart");
+  return cart ? [...clearedSession(), cookie(ENDED, cart.id, 10 * 60)] : clearedSession();
+}
+
+export const clearEnded = () => write(ENDED, null, 0);
+export const sessionEndedFor = async (cartId: string) => (await read<string>(ENDED)) === cartId;
 
 const belongs = (entry: Owned, owner: string | undefined) => entry.owner === owner;
 

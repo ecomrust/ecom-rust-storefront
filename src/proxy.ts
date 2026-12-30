@@ -3,7 +3,7 @@ import { signInHref } from "@/lib/account";
 import { getConfig } from "@/lib/config";
 import { defaultRegion, prefix } from "@/i18n/routing";
 import { forwardedAddress, storeClient } from "@/lib/api/client";
-import { ACCESS, cookieIn, refreshIn, stalePurchases, type AccessCookie, type CookieWrite } from "@/lib/api/cookies";
+import { ACCESS, cookieIn, endedSession, refreshIn, stalePurchases, type AccessCookie, type CookieWrite } from "@/lib/api/cookies";
 import { expiring, refreshWrites } from "@/lib/api/session";
 
 export async function proxy(request: NextRequest) {
@@ -31,7 +31,8 @@ export async function proxy(request: NextRequest) {
   const refresh = refreshIn(request.cookies);
   if (refresh && expiring(cookieIn<AccessCookie>(request.cookies, ACCESS))) {
     const buyer = forwardedAddress(request.headers.get("x-forwarded-for"), getConfig().trustedProxyHops);
-    apply((await refreshWrites(storeClient(), refresh, buyer)).writes);
+    const refreshed = await refreshWrites(storeClient(), refresh, buyer);
+    apply(refreshed.writes.length && !refreshed.session ? endedSession(request.cookies) : refreshed.writes);
   }
   apply(stalePurchases(request.cookies));
   const rest = pathname.slice(base.length);

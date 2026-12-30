@@ -1,15 +1,16 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { CheckoutForm } from "@/components/checkout/checkout-form";
+import { SessionEnded } from "@/components/checkout/session-ended";
 import { messagesFor } from "@/i18n";
 import { routeParams, type Region } from "@/i18n/routing";
 import { storeClient } from "@/lib/api/client";
 import { StoreApiError } from "@ecom/sdk";
-import { readCart, readPayment, readPlaced } from "@/lib/api/cookies";
+import { readCart, readPayment, readPlaced, sessionEndedFor } from "@/lib/api/cookies";
 import { offeredMethods } from "@/lib/checkout/requirements";
 import { getConfig } from "@/lib/config";
 import { getCustomer } from "@/lib/data/account";
-import { purchaseOrNotFound, toClientCart } from "@/lib/data/cart";
+import { checkoutCart, toClientCart } from "@/lib/data/cart";
 
 export const metadata = { title: "Checkout", robots: { index: false } };
 
@@ -22,10 +23,13 @@ export default async function Checkout({ params, searchParams }: {
   const placed = (await readPlaced()).find((entry) => entry.cart_id === id);
   if (placed) redirect(`${base}/order-placed/${placed.id}`);
   const cookie = await readCart();
+  if (!cookie && (await sessionEndedFor(id))) return <SessionEnded base={base} t={t} />;
   if (!cookie || cookie.id !== id) notFound();
 
   const api = storeClient();
-  const cart = toClientCart(await purchaseOrNotFound(api.getCart(cookie)));
+  const found = await checkoutCart(cookie);
+  if (!found) return <SessionEnded base={base} t={t} />;
+  const cart = toClientCart(found);
   if (cart.completed_at && cart.order_id) redirect(`${base}/order-placed/${cart.order_id}`);
   if (!cart.items.length) redirect(`${base}/cart`);
   const stored = await readPayment();

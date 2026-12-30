@@ -1,9 +1,10 @@
 import { notFound, redirect } from "next/navigation";
 import { ConfirmPayment } from "@/components/checkout/confirm-payment";
+import { SessionEnded } from "@/components/checkout/session-ended";
+import { messagesFor } from "@/i18n";
 import { routeParams, type Region } from "@/i18n/routing";
-import { storeClient } from "@/lib/api/client";
-import { readCart, readPayment, readPlaced } from "@/lib/api/cookies";
-import { purchaseOrNotFound } from "@/lib/data/cart";
+import { readCart, readPayment, readPlaced, sessionEndedFor } from "@/lib/api/cookies";
+import { checkoutCart } from "@/lib/data/cart";
 import { isUuid } from "@/lib/utils/ids";
 
 export const metadata = { title: "Confirming payment", robots: { index: false }, referrer: "no-referrer" };
@@ -12,13 +13,15 @@ export default async function ConfirmPaymentPage({ params, searchParams }: {
   params: Promise<Region & { id: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { base, id } = await routeParams(params);
+  const { base, locale, id } = await routeParams(params);
   if (!isUuid(id)) notFound();
   const placed = (await readPlaced()).find((entry) => entry.cart_id === id);
   if (placed) redirect(`${base}/order-placed/${placed.id}`);
   const cookie = await readCart();
+  if (!cookie && (await sessionEndedFor(id))) return <SessionEnded base={base} t={messagesFor(locale)} />;
   if (!cookie || cookie.id !== id) notFound();
-  const cart = await purchaseOrNotFound(storeClient().getCart(cookie));
+  const cart = await checkoutCart(cookie);
+  if (!cart) return <SessionEnded base={base} t={messagesFor(locale)} />;
   if (cart.completed_at && cart.order_id) redirect(`${base}/order-placed/${cart.order_id}`);
 
   const { session, ...rest } = await searchParams;

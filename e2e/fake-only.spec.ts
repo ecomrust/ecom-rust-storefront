@@ -397,9 +397,40 @@ test("stops checkout when the customer's session was revoked", async ({ page }) 
   await expect.poll(async () => (await storeApi(`/carts/${cartId}`, { token: cart.token })).delivery_method_id).toBeTruthy();
   await control({ customer: email, revoke: true });
   await place.click();
+  // Clearing the session refreshes the page, which must keep explaining why checkout closed.
+  await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
   await expect(page.getByText("Your session ended. Sign in again.")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Your session ended. Sign in again.")).toBeVisible();
+  await expectNoOverflow(page);
   expect((await storeApi(`/carts/${cartId}`, { token: cart.token })).order_id).toBeNull();
   expect((await page.context().cookies()).filter((c) => /ecom_(cart|placed|refresh)$/.test(c.name))).toHaveLength(0);
+});
+
+test("explains an ended session on the payment return page", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  const { cartId } = await openCheckout(page);
+  await control({ customer: email, revoke: true });
+  expect((await page.context().cookies()).some((c) => c.name.endsWith("ecom_access"))).toBe(true);
+  await page.goto(`${shop}/confirm-payment/${cartId}`);
+  await expect(page.getByText("Your session ended. Sign in again.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+  await expectNoOverflow(page);
+});
+
+test("adds to a guest cart on the first press after a revoked session", async ({ page }) => {
+  const email = await newCustomer(page);
+  await registerCustomer(page, email);
+  const { product } = await addFirstProduct(page);
+  const before = await cartToken(page);
+  await page.goto(`${shop}/products/${product.slug}`);
+  await control({ customer: email, revoke: true });
+  await page.getByRole("button", { name: "Add to cart" }).click();
+  await expect(page.getByRole("dialog", { name: "Cart" }).getByText(product.name)).toBeVisible();
+  const after = await cartToken(page);
+  expect(after.id).not.toBe(before.id);
+  expect((await storeApi(`/carts/${after.id}`, { token: after.token })).customer_id).toBeNull();
 });
 
 test("keeps a new address form open when an earlier save finishes", async ({ page }) => {
@@ -425,4 +456,5 @@ test("keeps a new address form open when an earlier save finishes", async ({ pag
   release();
   await expect(page.getByText("Address saved.")).toBeVisible();
   await expect(dialog.getByLabel("Label (optional)")).toHaveValue("Work");
+  await expect(dialog.getByRole("checkbox", { name: "Default address" })).not.toBeChecked();
 });

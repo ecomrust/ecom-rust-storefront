@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { cache } from "react";
 import { StoreApiError, type Cart } from "@ecom/sdk";
 import { storeClient } from "@/lib/api/client";
-import { readCart, readPlaced } from "@/lib/api/cookies";
+import { readCart, readPlaced, type CartCookie } from "@/lib/api/cookies";
 
 export function toClientCart(cart: Cart & { token?: string | null }): Cart {
   const { token: _token, ...rest } = cart;
@@ -47,6 +47,17 @@ export async function purchaseOrNotFound<T>(pending: Promise<T>): Promise<T> {
     return await pending;
   } catch (error) {
     if (isGone(error)) notFound();
+    throw error;
+  }
+}
+
+/** The cart behind a checkout page, or undefined when its customer session ended. */
+export async function checkoutCart(cookie: CartCookie): Promise<Cart | undefined> {
+  try {
+    return await storeClient().getCart(cookie);
+  } catch (error) {
+    if (error instanceof StoreApiError && error.code === "invalid_token") return undefined;
+    if (isNotFound(error)) notFound();
     throw error;
   }
 }

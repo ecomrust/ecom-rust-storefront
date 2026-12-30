@@ -2,7 +2,8 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { StoreApiError, type Session, type StoreClient } from "@ecom/sdk";
-import { clearedSession, readAccess, readSession, sessionCookies, writeCookies, type AccessCookie, type CartCookie, type CookieWrite, type RefreshCookie } from "./cookies";
+import { cookies } from "next/headers";
+import { clearedSession, endedSession, readAccess, readSession, sessionCookies, writeCookies, type AccessCookie, type CartCookie, type CookieWrite, type RefreshCookie } from "./cookies";
 
 // The proxy and the app load separate copies of this module, so the shared state lives on the process.
 const scope = globalThis as {
@@ -47,7 +48,7 @@ export async function refreshWrites(api: StoreClient, refresh: RefreshCookie, bu
 
 async function refreshHere(api: StoreClient, refresh: RefreshCookie) {
   const result = await refreshWrites(api, refresh);
-  if (result.writes.length) await writeCookies(result.writes);
+  if (result.writes.length) await writeCookies(result.session ? result.writes : endedSession(await cookies()));
   return result;
 }
 

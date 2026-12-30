@@ -138,7 +138,8 @@ function AddressEditor({ address, country, first, onSaved }: {
   const [values, setValues] = useState<AddressInput>(() => ({
     ...cleanAddress(address ?? { country_code: country }),
     label: address?.label ?? "",
-    is_default: address ? isDefault(address) : first,
+    // The kernel makes the first saved address the default, so a stale empty list cannot force it.
+    is_default: address ? isDefault(address) : false,
   }));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<ActionError | null>(null);
@@ -209,7 +210,7 @@ function AddressEditor({ address, country, first, onSaved }: {
         <input
           type="checkbox"
           className="size-4 shrink-0 accent-foreground"
-          checked={values.is_default}
+          checked={first || values.is_default}
           disabled={first}
           onChange={(e) => edit({ is_default: e.target.checked })}
         />
