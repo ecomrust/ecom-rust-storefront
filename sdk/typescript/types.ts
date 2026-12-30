@@ -392,3 +392,45 @@ export interface Completed {
   kind: "order";
   order: Order;
 }
+
+export interface ReturnReason {
+  id: string;
+  name: string;
+}
+
+export interface ReturnLine {
+  id: string;
+  fulfillment_item_id: string;
+  line_item_id: string;
+  variant_id: string;
+  quantity: number;
+  received_quantity: number;
+  resellable_quantity: number;
+  pre_tax_amount: Decimal;
+  included_tax_total: Decimal;
+  additional_tax_total: Decimal;
+}
+
+/** Store return. The list and create responses omit the staff memo. */
+export interface OrderReturn {
+  id: string;
+  number: string;
+  order_id: string;
+  stock_location_id: string;
+  reason_id: string | null;
+  status: string;
+  currency: string;
+  refund_method: string | null;
+  settlement_amount: Decimal | null;
+  settlement_status: string | null;
+  refund_total: Decimal;
+  refundable_total: Decimal;
+  restocked: number;
+  lines: ReturnLine[];
+}
+
+export interface ReturnRequest {
+  items: { fulfillment_item_id: string; quantity: number }[];
+  reason_id?: string;
+  memo?: string;
+}

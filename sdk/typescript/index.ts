@@ -292,6 +292,14 @@ export class StoreClient {
   listStoreCredits = (q: { cursor?: string; limit?: number } = {}) =>
     this.#me<T.List<T.StoreCreditBalance>>("GET", "/store_credits", { query: { cursor: q.cursor, limit: q.limit?.toString() } });
 
+  listOrderReturns = (id: string) =>
+    this.request<T.List<T.OrderReturn>>("GET", `/orders/${seg(id)}/returns`, { customer: true });
+
+  createOrderReturn = (id: string, body: T.ReturnRequest, idempotencyKey?: string) =>
+    this.request<T.OrderReturn>("POST", `/orders/${seg(id)}/returns`, { body, idempotencyKey, customer: true });
+
+  listReturnReasons = () => this.request<T.List<T.ReturnReason>>("GET", "/return_reasons");
+
   async #link(method: "HEAD" | "GET", token: string): Promise<Response> {
     const headers: Record<string, string> = { "x-ecom-api-key": this.#apiKey };
     const buyerIp = await this.#buyerIp?.();

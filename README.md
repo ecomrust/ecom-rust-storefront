@@ -19,7 +19,7 @@ When reverse proxies sit in front of the storefront, set `ECOM_TRUSTED_PROXY_HOP
 
 Set `SITE_URL` to the storefront's public origin and the store's `storefront_url` to the same origin to offer hosted payment methods. Shoppers return from the payment page to `/confirm-payment/:id`. Payment pages must use https; for local development, `ECOM_DEV_PAYMENT_ORIGIN` allows one plain http origin on `localhost`, `127.0.0.1`, or `[::1]`.
 
-Customers register, sign in, reset passwords, keep addresses, and read their orders under `/account`. Guests can still check out. Password reset emails link to the store's `storefront_url`, so set that to this storefront's origin. Sessions refresh in `src/proxy.ts` and in Server Actions, and refreshes of one token are shared within a process. Because the kernel revokes a session whose refresh token is used twice, keep each shopper on one storefront instance when running several.
+Customers register, sign in, reset passwords, keep addresses, and read their orders under `/account`. A signed-in customer can request a return from an order after items ship. Guests can still check out. Password reset emails link to the store's `storefront_url`, so set that to this storefront's origin. Sessions refresh in `src/proxy.ts` and in Server Actions, and refreshes of one token are shared within a process. Because the kernel revokes a session whose refresh token is used twice, keep each shopper on one storefront instance when running several.
 
 Checkout offers store pickup when the store has a pickup delivery method, and digital-only carts check out without an address. Download emails link to `/downloads/:token` on the store's `storefront_url`, and `/api/downloads/:token` serves the file through the storefront.
 

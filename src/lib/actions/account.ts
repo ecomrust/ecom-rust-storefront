@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { StoreApiError, type SavedAddress, type Session } from "@ecom/sdk";
+import { StoreApiError, type OrderReturn, type SavedAddress, type Session } from "@ecom/sdk";
 import { defaultRegion, prefix } from "@/i18n/routing";
 import { passwordValid, returnPath } from "@/lib/account";
 import { storeClient } from "@/lib/api/client";
@@ -127,5 +127,33 @@ export async function deleteAddress(addressId: string): Promise<ActionResult<nul
     await storeClient().deleteAddress(addressId);
     revalidate();
     return { ok: true, data: null };
+  });
+}
+
+const returnItem = z.object({
+  fulfillment_item_id: id,
+  quantity: z.number().int().min(1).max(999),
+});
+const returnRequest = z.object({
+  orderId: id,
+  items: z.array(returnItem).min(1),
+  reason_id: id.optional(),
+  memo: z.string().trim().max(2000).optional(),
+  key: id,
+});
+
+export async function requestReturn(input: z.input<typeof returnRequest>): Promise<ActionResult<OrderReturn>> {
+  return run(async () => {
+    const parsed = returnRequest.safeParse(input);
+    if (!parsed.success) return fail("validation_error");
+    if (!(await readRefresh())) return fail("authentication_required");
+    const { orderId, items, reason_id, memo, key } = parsed.data;
+    const created = await storeClient().createOrderReturn(orderId, {
+      items,
+      ...(reason_id ? { reason_id } : {}),
+      ...(memo ? { memo } : {}),
+    }, key);
+    revalidate();
+    return { ok: true, data: created };
   });
 }

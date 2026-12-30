@@ -175,6 +175,29 @@ describe("StoreClient", () => {
     expect(calls[0].url.search).toBe("?cursor=o1&limit=20");
   });
 
+  it("lists and creates customer returns on an order", async () => {
+    const calls: { url: URL; init: RequestInit }[] = [];
+    const client = new StoreClient({
+      baseUrl: "http://kernel.test",
+      apiKey: "pk_test",
+      accessToken: async () => "access",
+      fetch: (async (url: URL, init: RequestInit) => (calls.push({ url, init }), Response.json({ data: [] }))) as typeof fetch,
+    });
+    await client.listOrderReturns("o1");
+    await client.createOrderReturn("o1", { items: [{ fulfillment_item_id: "i1", quantity: 2 }], memo: "too small" }, "once");
+    await client.listReturnReasons();
+    expect(calls.map((c) => `${c.init.method} ${c.url.pathname}`)).toEqual([
+      "GET /api/v1/store/orders/o1/returns",
+      "POST /api/v1/store/orders/o1/returns",
+      "GET /api/v1/store/return_reasons",
+    ]);
+    expect(header(calls[0].init, "authorization")).toBe("Bearer access");
+    expect(header(calls[1].init, "authorization")).toBe("Bearer access");
+    expect(header(calls[1].init, "idempotency-key")).toBe("once");
+    expect(JSON.parse(calls[1].init.body as string)).toEqual({ items: [{ fulfillment_item_id: "i1", quantity: 2 }], memo: "too small" });
+    expect(header(calls[2].init, "authorization")).toBeUndefined();
+  });
+
   it("asks for the pickup locations that can supply a cart", async () => {
     const { client, calls } = recorder();
     await client.listPickupLocations("m", { id: "c", token: "t" });
@@ -287,6 +310,9 @@ describe("StoreClient", () => {
       client.removeStoreCredit(auth),
       client.listGiftCards(),
       client.listStoreCredits(),
+      client.listOrderReturns(":id"),
+      client.createOrderReturn(":id", { items: [{ fulfillment_item_id: "i", quantity: 1 }] }),
+      client.listReturnReasons(),
       client.checkDigitalLink(":token"),
       client.downloadDigitalLink(":token").catch(() => undefined),
     ]);

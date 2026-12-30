@@ -172,6 +172,39 @@ export async function openPayment(page: Page) {
   return page.url();
 }
 
+/** Marks a placed order paid and shipped so a customer can request a return. */
+export async function shipOrder(orderId: string) {
+  if (!live) {
+    await control({ track: orderId });
+    return;
+  }
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${process.env.E2E_ADMIN_TOKEN}`,
+    "x-ecom-store-id": process.env.E2E_STORE_ID!,
+    "content-type": "application/json",
+  };
+  const admin = async (method: string, path: string, body?: unknown) => {
+    const response = await fetch(`${apiUrl}/api/v1/admin${path}`, {
+      method,
+      headers: { ...headers, ...(method === "GET" ? {} : { "idempotency-key": crypto.randomUUID() }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(`${method} ${path} answered ${response.status}: ${JSON.stringify(data?.error)}`);
+    return data;
+  };
+  const payments = await admin("GET", `/orders/${orderId}/payments`);
+  for (const payment of payments.data ?? []) {
+    if (payment.can_capture) await admin("POST", `/orders/${orderId}/payments/${payment.id}/capture`, {});
+  }
+  const fulfillments = await admin("GET", `/orders/${orderId}/fulfillments`);
+  for (const fulfillment of fulfillments.data ?? []) {
+    if (fulfillment.status === "unfulfilled") {
+      await admin("POST", `/orders/${orderId}/fulfillments/${fulfillment.id}/fulfill`, { tracking_number: "1Z999", carrier: "UPS" });
+    }
+  }
+}
+
 /** Whether account tests can run without creating customers on someone else's store. */
 export const accountFixture = !live || Boolean(process.env.E2E_MAIL_DIR);
 export const password = "correct horse battery";

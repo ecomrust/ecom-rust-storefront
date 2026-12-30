@@ -92,6 +92,9 @@ const bank = { ...payLater, id: randomUUID(), name: "Bank transfer" };
 const sessions = new Map();
 const carts = new Map();
 const orders = new Map();
+const returnReasons = ["Damaged", "No longer needed", "Wrong item"].map((name) => ({ id: randomUUID(), name }));
+const returns = new Map();
+const returnJson = ({ memo: _memo, ...record }) => record;
 const replays = new Map();
 const outcomes = new Map();
 
@@ -337,6 +340,7 @@ function complete(c, expected, request = {}) {
     items: body.items,
     payments: c.payments.map((p) => ({ ...p, status: p.status === "completed" ? "completed" : "pending" })),
     shipping_address: c.shipping_address,
+    returns: [],
     fulfillments: body.fulfillments.map((f) => ({
       id: f.id, number: `F${1000 + orders.size}`, status: "unfulfilled", fulfillment_type: f.fulfillment_type, currency: "USD",
       cost: f.cost, total: f.cost, delivery_method_name: f.delivery_rates.find((rate) => rate.selected)?.name ?? null,
@@ -351,6 +355,7 @@ function complete(c, expected, request = {}) {
   if (download && order.payments.every((p) => p.status === "completed")) {
     Object.assign(download, { status: "fulfilled", fulfilled_at: now() });
     if (order.fulfillments.length === 1) order.fulfillment_status = "fulfilled";
+    for (const item of download.items) item.status = "shipped";
     for (const item of download.items) {
       const id = randomUUID();
       const token = `${id.replaceAll("-", "")}${"."}${randomBytes(32).toString("hex")}`;
@@ -528,6 +533,52 @@ const routes = [
     const order = orders.get(id);
     if (!order || order.customer_id !== me(customer).id) fail(404, "not_found");
     return orderJson(order);
+  }],
+  ["GET", /^orders\/([^/]+)\/returns$/, ({ customer, params: [id] }) => {
+    const c = me(customer);
+    if (c.returnsDown) fail(503, "network_error");
+    const order = orders.get(id);
+    if (!order || order.customer_id !== c.id) fail(404, "not_found");
+    return list((order.returns ?? []).map(returnJson));
+  }],
+  ["GET", /^return_reasons$/, () => list(returnReasons)],
+  ["POST", /^orders\/([^/]+)\/returns$/, ({ customer, params: [id], body }) => {
+    const c = me(customer);
+    const order = orders.get(id);
+    if (!order || order.customer_id !== c.id) fail(404, "not_found");
+    const items = Array.isArray(body.items) ? body.items : [];
+    if (!items.length) fail(422, "no_items_to_return");
+    const taken = new Map();
+    for (const record of order.returns ?? []) {
+      if (record.status === "canceled") continue;
+      for (const line of record.lines) taken.set(line.fulfillment_item_id, (taken.get(line.fulfillment_item_id) ?? 0) + line.quantity);
+    }
+    const lines = items.map((item) => {
+      const found = order.fulfillments.flatMap((f) => f.items.map((row) => ({ ...row, fulfillment: f }))).find((row) => row.id === item.fulfillment_item_id);
+      if (!found) fail(422, "item_not_on_order");
+      if (found.status !== "shipped" && found.status !== "returned") fail(422, "not_shipped");
+      const quantity = Number(item.quantity);
+      if (!Number.isInteger(quantity) || quantity < 1) fail(422, "invalid_quantity");
+      const left = found.quantity - (taken.get(found.id) ?? 0);
+      if (quantity > left) fail(422, "quantity_exceeds_returnable");
+      const line = order.items.find((row) => row.id === found.line_item_id);
+      const unit = cents(typeof line?.price === "string" ? line.price : line?.price?.amount ?? "0.00");
+      return {
+        id: randomUUID(), fulfillment_item_id: found.id, line_item_id: found.line_item_id, variant_id: found.variant_id,
+        quantity, received_quantity: 0, resellable_quantity: 0,
+        pre_tax_amount: decimal(unit * BigInt(quantity)), included_tax_total: "0.00", additional_tax_total: "0.00",
+      };
+    });
+    const total = lines.reduce((sum, line) => sum + cents(line.pre_tax_amount), 0n);
+    const record = {
+      id: randomUUID(), number: `RT${1000 + returns.size}`, order_id: order.id, stock_location_id: randomUUID(),
+      reason_id: body.reason_id ?? null, status: "requested", currency: "USD", memo: body.memo ?? null,
+      refund_method: null, settlement_amount: null, settlement_status: null,
+      refund_total: decimal(total), refundable_total: decimal(total), restocked: 0, lines,
+    };
+    returns.set(record.id, record);
+    order.returns = [...(order.returns ?? []), record];
+    return [201, returnJson(record)];
   }],
   ["POST", /^carts\/([^/]+)\/associate$/, ({ customer, params: [id], token }) => {
     const c = editable(cartFor(id, token));
@@ -762,6 +813,7 @@ function control(body) {
   if (body.balancesDown !== undefined) customer.balancesDown = body.balancesDown;
   if (body.cardsDown !== undefined) customer.cardsDown = body.cardsDown;
   if (body.creditsDown !== undefined) customer.creditsDown = body.creditsDown;
+  if (body.returnsDown !== undefined) customer.returnsDown = body.returnsDown;
   if (body.storeCredit !== undefined) customer.credit = cents(String(body.storeCredit));
   if (body.giftCard) {
     customer.gift_cards = [...(customer.gift_cards ?? []), {
@@ -784,6 +836,7 @@ function control(body) {
     const order = orders.get(body.track);
     const delivery = { id: randomUUID(), tracking_number: "1Z999", carrier: "UPS", status: "in_transit", delivered_at: null };
     Object.assign(order.fulfillments[0], { status: "fulfilled", tracking_number: delivery.tracking_number, carrier: delivery.carrier, deliveries: [delivery], fulfilled_at: now() });
+    for (const item of order.fulfillments[0].items) item.status = "shipped";
     order.fulfillment_status = "fulfilled";
   }
   if (body.cloneOrders) {

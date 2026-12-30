@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import {
   accountFixture, addFirstProduct, cartToken, choosePayLater, control, deliverySection, expectTotalsAddUp, live, openCheckout, expect, expectNoOverflow, newCustomer, password, registerCustomer, resetLink,
-  shop, signInCustomer, signOutCustomer, storeApi, test,
+  shipOrder, shop, signInCustomer, signOutCustomer, storeApi, test,
 } from "./support";
 
 test.skip(!accountFixture, "needs the contract fake or live-run.mjs");
@@ -304,5 +304,62 @@ test("applies store credit at checkout and shows the remaining balance", async (
   await page.goto(`${shop}/account/orders/${orderId}`);
   await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Store credit/ })).toBeVisible();
   await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: /^Gift card/ })).toHaveCount(0);
+});
+
+test("requests a return for a shipped order", async ({ page }) => {
+  await registerCustomer(page, await newCustomer(page));
+  const listed = await storeApi("/products");
+  const product = listed.data.find((p: { purchasable: boolean; digital?: boolean }) => p.purchasable && !p.digital);
+  await page.goto(`${shop}/products/${product.slug}`);
+  await page.getByRole("button", { name: "Increase quantity" }).click();
+  await page.getByRole("button", { name: "Add to cart" }).click();
+  await page.getByRole("dialog", { name: "Cart" }).getByRole("link", { name: "Check out" }).click();
+  for (const [label, value] of Object.entries({ "First name": "Grace", "Last name": "Hopper", Address: "1 Main Street", City: "Denver", "Postal code": "80202" })) {
+    await page.getByLabel(label, { exact: true }).fill(value);
+  }
+  await deliverySection(page).getByRole("radio").first().check();
+  await choosePayLater(page);
+  await page.getByRole("button", { name: "Place order" }).click();
+  await expect(page.getByTestId("order-number")).toBeVisible();
+  const orderId = page.url().split("/").at(-1)!;
+  await page.goto(`${shop}/account/orders/${orderId}`);
+  await expect(page.getByText("No returns requested")).toBeVisible();
+  await expect(page.getByText("Returned items from this order will be listed here.")).toBeVisible();
+  await expect(page.getByText("Nothing on this order can be returned right now.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Request return" })).toHaveCount(0);
+  await expectNoOverflow(page);
+
+  await shipOrder(orderId);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Request return" })).toBeVisible();
+  await page.getByRole("button", { name: "Request return" }).click();
+  await expect(page.getByText("Select the items you want to return.")).toBeVisible();
+  await page.getByLabel(`Return ${product.name}`).check();
+  const quantity = page.getByRole("group", { name: `Quantity, ${product.name}` });
+  await expect(quantity.getByRole("button", { name: "Increase quantity" })).toBeEnabled();
+  await quantity.getByRole("button", { name: "Increase quantity" }).click();
+  await expect(quantity.getByRole("button", { name: "Increase quantity" })).toBeDisabled();
+  if (await page.getByLabel("Reason (optional)").count()) {
+    await page.getByLabel("Reason (optional)").selectOption({ label: "Damaged" });
+  }
+  await page.getByLabel("Note (optional)").fill("Too small");
+  await expectNoOverflow(page);
+  await page.getByRole("button", { name: "Request return" }).click();
+  const dialog = page.getByRole("dialog", { name: "Request return" });
+  await expect(dialog.getByText("Send this return request for 2 to the store for review.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Keep items" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "Request return" }).click();
+  await page.getByRole("dialog", { name: "Request return" }).getByRole("button", { name: "Request return" }).click();
+  await expect(page.getByText("Return requested. The store will review it.")).toBeVisible();
+  await expect(page).not.toHaveURL(/returned=1/);
+  await expect(page.getByText("requested", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Returns" }).locator("..").getByText(`2 × ${product.name}`)).toBeVisible();
+  await expect(page.getByText("Nothing on this order can be returned right now.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Request return" })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText("Return requested. The store will review it.")).toHaveCount(0);
+  await expect(page.getByText("Nothing on this order can be returned right now.")).toBeVisible();
+  await expectNoOverflow(page);
 });
 
