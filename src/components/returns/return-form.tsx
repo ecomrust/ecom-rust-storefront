@@ -39,7 +39,8 @@ export function RequestReturn({ orderId, items, reasons }: { orderId: string; it
     }).catch(() => ({ ok: false as const, error: { code: "network_error", message: "", fields: {}, details: {} } }));
     setPending(false);
     if (!result.ok) {
-      setError(errorCopy(t, result.error.code) === t.errors.action ? copy.requestError : errorCopy(t, result.error.code));
+      const known = errorCopy(t, result.error.code);
+      setError(known === t.errors.action || result.error.code === "validation_error" ? copy.requestError : known);
       return;
     }
     setConfirming(false);
@@ -117,7 +118,7 @@ export function RequestReturn({ orderId, items, reasons }: { orderId: string; it
             <label htmlFor="return-note" className="text-label font-semibold">
               {copy.note}
             </label>
-            <textarea id="return-note" className={inputClass} rows={3} value={note} onChange={(event) => setNote(event.target.value)} />
+            <textarea id="return-note" className={inputClass} rows={3} maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} />
           </div>
           <Button type="submit" variant="primary" className="self-start" disabled={!selected.length}>
             {copy.request}

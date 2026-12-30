@@ -325,6 +325,7 @@ test("requests a return for a shipped order", async ({ page }) => {
   await page.goto(`${shop}/account/orders/${orderId}`);
   await expect(page.getByText("No returns requested")).toBeVisible();
   await expect(page.getByText("Returned items from this order will be listed here.")).toBeVisible();
+  await expect(page.getByText("Nothing on this order can be returned right now.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Request return" })).toHaveCount(0);
   await expectNoOverflow(page);
 
@@ -351,9 +352,14 @@ test("requests a return for a shipped order", async ({ page }) => {
   await page.getByRole("button", { name: "Request return" }).click();
   await page.getByRole("dialog", { name: "Request return" }).getByRole("button", { name: "Request return" }).click();
   await expect(page.getByText("Return requested. The store will review it.")).toBeVisible();
+  await expect(page).not.toHaveURL(/returned=1/);
   await expect(page.getByText("requested", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Returns" }).locator("..").getByText(`2 × ${product.name}`)).toBeVisible();
+  await expect(page.getByText("Nothing on this order can be returned right now.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Request return" })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText("Return requested. The store will review it.")).toHaveCount(0);
+  await expect(page.getByText("Nothing on this order can be returned right now.")).toBeVisible();
   await expectNoOverflow(page);
 });
 

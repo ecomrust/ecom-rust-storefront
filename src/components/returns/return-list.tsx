@@ -7,6 +7,7 @@ import type { Messages } from "@/i18n";
 import { storeClient } from "@/lib/api/client";
 import { returnableItems, returnItemName } from "@/lib/returns";
 import { formatMoney } from "@/lib/utils/money";
+import { ReturnRequested } from "./return-requested";
 import { RetryReturns } from "./retry-returns";
 
 interface Props {
@@ -58,7 +59,7 @@ async function Returns({ order, locale, t, requested }: Props) {
   return (
     <Card className="flex flex-col gap-4">
       <h2>{copy.title}</h2>
-      {requested && <p role="status">{copy.requested}</p>}
+      {requested && <ReturnRequested />}
       {records.length ? (
         <ul className="flex flex-col divide-y divide-border">
           {records.map((record) => (
@@ -89,7 +90,9 @@ async function Returns({ order, locale, t, requested }: Props) {
           <p className="text-muted">{t.empty.returns[1]}</p>
         </div>
       )}
-      {eligible.length > 0 && <RequestReturn orderId={order.id} items={eligible} reasons={reasons} />}
+      {eligible.length > 0
+        ? <RequestReturn orderId={order.id} items={eligible} reasons={reasons} />
+        : <p className="text-muted">{copy.noneEligible}</p>}
     </Card>
   );
 }
