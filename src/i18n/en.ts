@@ -45,6 +45,7 @@ export const en = {
     pickupDelivery: ["No pickup options for this location", "Choose another pickup location or ship this order instead."],
     downloads: ["No downloads yet", "Downloads from your digital purchases will appear here."],
     download: ["This download link is incomplete", "Open the full link from your email or your orders page."],
+    returns: ["No returns requested", "Returned items from this order will be listed here."],
   },
   product: {
     add: "Add to cart",
@@ -225,6 +226,13 @@ export const en = {
     expired: "Expired",
     exhausted: "No downloads left",
     byEmail: "Your download links arrive by email once payment is received.",
+  },
+  returns: {
+    title: "Returns",
+    loadingList: "Loading returns",
+    listError: "Could not load your returns. Retry to see them.",
+    retryList: "Retry returns",
+    refundTotal: "Refund total",
   },
   account: {
     title: "Account",

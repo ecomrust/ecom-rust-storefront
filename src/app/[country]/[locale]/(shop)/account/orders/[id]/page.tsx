@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { AddressText, OrderDate, StatusBadge } from "@/components/account/orders";
 import { AccountShell } from "@/components/account/shell";
 import { DownloadList } from "@/components/downloads/download-list";
+import { ReturnList } from "@/components/returns/return-list";
 import { OrderLines } from "@/components/order/lines";
 import { PickupLocationText } from "@/components/order/pickup-location";
 import { paymentLabel } from "@/components/order/payment-label";
@@ -132,6 +133,7 @@ export default async function AccountOrder({ params }: { params: Promise<Region 
         <OrderTotals totals={order} locale={locale} t={t} />
       </Card>
       {digital && <DownloadList locale={locale} t={t} orderId={order.id} />}
+      <ReturnList order={order} locale={locale} t={t} />
     </AccountShell>
   );
 }
