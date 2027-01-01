@@ -4,14 +4,14 @@ import { CheckoutForm } from "@/components/checkout/checkout-form";
 import { SessionEnded } from "@/components/checkout/session-ended";
 import { messagesFor } from "@/i18n";
 import { routeParams, type Region } from "@/i18n/routing";
-import { storeClient } from "@/lib/api/client";
+import { clientFor } from "@/lib/api/client";
 import { StoreApiError } from "@ecom/sdk";
-import { readCart, readPayment, readPlaced, sessionEndedFor } from "@/lib/api/cookies";
+import { readPayment, readPlaced, sessionEndedFor } from "@/lib/api/cookies";
 import { digitalOnly } from "@/lib/checkout/input";
 import { offeredMethods } from "@/lib/checkout/requirements";
 import { getConfig } from "@/lib/config";
 import { getCustomer } from "@/lib/data/account";
-import { checkoutCart, toClientCart } from "@/lib/data/cart";
+import { cartSurface, checkoutCart, heldCart, toClientCart } from "@/lib/data/cart";
 import { fromMinor, toMinor } from "@/lib/utils/money";
 
 export const metadata = { title: "Checkout", robots: { index: false } };
@@ -24,17 +24,19 @@ export default async function Checkout({ params, searchParams }: {
   const t = messagesFor(locale);
   const placed = (await readPlaced()).find((entry) => entry.cart_id === id);
   if (placed) redirect(`${base}/order-placed/${placed.id}`);
-  const cookie = await readCart();
+  const held = await heldCart(id);
+  const cookie = held;
   if (!cookie && (await sessionEndedFor(id))) return <SessionEnded base={base} t={t} />;
   if (!cookie || cookie.id !== id) notFound();
 
-  const api = storeClient();
-  const found = await checkoutCart(cookie);
+  const surface = await cartSurface(id);
+  const api = clientFor(surface);
+  const found = await checkoutCart(cookie, surface);
   if (!found) return <SessionEnded base={base} t={t} />;
   const cart = toClientCart(found);
   if (cart.completed_at && cart.order_id) redirect(`${base}/order-placed/${cart.order_id}`);
-  if (!cart.items.length) redirect(`${base}/cart`);
-  const stored = await readPayment();
+  if (!cart.items.length) redirect(surface === "b2b" ? `${base}/b2b/cart` : `${base}/cart`);
+  const stored = await readPayment(surface);
   if (stored?.cart_id === id) {
     const session = await api.getPaymentSession(cookie, stored.session_id).catch((error) => {
       if (error instanceof StoreApiError && error.status === 404) return undefined;
@@ -81,7 +83,7 @@ export default async function Checkout({ params, searchParams }: {
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6">
       <div className="flex flex-col gap-2">
-        <Link href={`${base}/cart`} className="w-fit text-label text-muted underline">
+        <Link href={surface === "b2b" ? `${base}/b2b/cart` : `${base}/cart`} className="w-fit text-label text-muted underline">
           {t.checkout.back}
         </Link>
         <h1>{t.checkout.title}</h1>

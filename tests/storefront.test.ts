@@ -25,6 +25,13 @@ describe("listing", () => {
     const params = parseListingParams({ q: "  shirt ", cursor: "nope" });
     expect(listingQuery(params, "c1")).toEqual({ search: "shirt", categoryId: "c1", cursor: undefined });
   });
+
+  it("drops price filters when prices are hidden", () => {
+    const params = parseListingParams({ price_min: "1.00", price_max: "10.00" }, true);
+    expect(params.priceMin).toBeUndefined();
+    expect(params.priceMax).toBeUndefined();
+    expect(listingQuery(params)).toEqual({ search: undefined, categoryId: undefined, cursor: undefined });
+  });
 });
 
 describe("cookies and config", () => {
@@ -57,6 +64,9 @@ describe("cookies and config", () => {
   it("reads the buyer address only from trusted proxy hops", () => {
     const env = { ECOM_API_URL: "http://k", ECOM_PUBLISHABLE_KEY: "pk", ECOM_COOKIE_SECRET: secret };
     expect(parseConfig(env).trustedProxyHops).toBe(0);
+    expect(parseConfig(env).b2bApiKey).toBeUndefined();
+    expect(parseConfig({ ...env, ECOM_B2B_PUBLISHABLE_KEY: "pk_b2b" }).b2bApiKey).toBe("pk_b2b");
+    expect(parseConfig({ ...env, ECOM_B2B_PUBLISHABLE_KEY: "pk_b2b" }).b2bChannel).toBe("wholesale");
     expect(parseConfig({ ...env, ECOM_TRUSTED_PROXY_HOPS: "2" }).trustedProxyHops).toBe(2);
     expect(() => parseConfig({ ...env, ECOM_TRUSTED_PROXY_HOPS: "-1" })).toThrow(/ECOM_TRUSTED_PROXY_HOPS/);
     const chain = "198.51.100.1, 203.0.113.7, 10.0.0.2";

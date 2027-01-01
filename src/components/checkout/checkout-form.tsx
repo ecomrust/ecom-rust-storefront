@@ -484,6 +484,18 @@ export function CheckoutForm({
                 />
               </div>
             )}
+            {cart.po_number_required && (
+              <Field
+                id="po_number"
+                label={t.checkout.poNumber}
+                maxLength={64}
+                value={cart.po_number ?? ""}
+                onChange={(e) => setCart({ ...cartRef.current, po_number: e.target.value })}
+                onBlur={() =>
+                  void saveCheckout(cart.id, { po_number: cartRef.current.po_number ?? "" }).then((result) => result.ok && setCart(result.data))
+                }
+              />
+            )}
           </Section>
           {digital && (
             <Card>

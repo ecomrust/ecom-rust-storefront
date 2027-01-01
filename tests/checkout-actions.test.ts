@@ -96,7 +96,7 @@ describe("placeOrder", () => {
     expect(await placeOrder(input)).toEqual({ ok: true, data: { orderId } });
     expect(api.createPayment).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: `${submissionKey}:payment` }), methodId, "10.00");
     expect(api.completeCart.mock.calls[0][0].idempotencyKey).toBe(`${submissionKey}:complete:0`);
-    expect(state.placed).toEqual([{ cart_id: cartId, id: orderId, token: "t" }]);
+    expect(state.placed).toEqual([{ cart_id: cartId, id: orderId, token: "t", owner: undefined, surface: "shop" }]);
   });
 
   it("completes a cart with nothing due without a payment", async () => {

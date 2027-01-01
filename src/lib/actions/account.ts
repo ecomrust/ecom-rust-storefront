@@ -5,8 +5,8 @@ import { z } from "zod";
 import { StoreApiError, type OrderReturn, type SavedAddress, type Session } from "@ecom/sdk";
 import { defaultRegion, prefix } from "@/i18n/routing";
 import { passwordValid, returnPath } from "@/lib/account";
-import { storeClient } from "@/lib/api/client";
-import { adoptGuestPurchases, clearedPurchases, clearedSession, clearCart, clearEnded, readCart, readRefresh, readSession, sessionCookies, writeCookies } from "@/lib/api/cookies";
+import { b2bEnabled, clientFor, storeClient } from "@/lib/api/client";
+import { adoptGuestPurchases, clearedPurchases, clearedSession, clearCart, clearEnded, readCart, readRefresh, readSession, sessionCookies, writeCart, writeCookies } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
 import { attachCart } from "@/lib/api/session";
 import { emailValid } from "@/lib/checkout/input";
@@ -38,6 +38,23 @@ async function start(session: Session, next?: string, email?: string): Promise<A
       } catch (error) {
         // Signing in still succeeds; a cart that belongs to someone else is dropped.
         if (error instanceof StoreApiError && (error.code === "cart_already_assigned" || error.status === 404)) await clearCart();
+      }
+    }
+    if (b2bEnabled()) {
+      const trade = await readCart("b2b");
+      if (trade) {
+        try {
+          await attachCart(clientFor("b2b"), trade, email);
+        } catch (error) {
+          if (error instanceof StoreApiError && (error.code === "cart_already_assigned" || error.status === 404)) await clearCart("b2b");
+        }
+      } else {
+        try {
+          const created = await clientFor("b2b").createCart({}, undefined, true);
+          await writeCart({ id: created.id, token: created.token, owner }, "b2b");
+        } catch {
+          // Trade catalog still loads; the first add creates a cart.
+        }
       }
     }
   }

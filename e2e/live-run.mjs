@@ -46,9 +46,16 @@ const webhookSecret = `whsec_${randomBytes(12).toString("hex")}`;
 if (mockBin) env.ECOM_PLUGINS__DEV_HTTP_OVERRIDES = `api.stripe.com=${mockOrigin}`;
 
 function cli(...args) {
-  const run = spawnSync(resolve(bin), args, { cwd: dir, env, encoding: "utf8" });
-  if (run.status !== 0) throw new Error(`ecom ${args[0]} failed: ${run.stderr || run.error}`);
-  return run.stdout.trim();
+  for (let attempt = 0; ; attempt++) {
+    const run = spawnSync(resolve(bin), args, { cwd: dir, env, encoding: "utf8" });
+    if (run.status === 0) return run.stdout.trim();
+    const detail = `${run.stderr || run.error || ""}`;
+    if (attempt < 8 && detail.includes("database is locked")) {
+      spawnSync("sleep", ["0.2"]);
+      continue;
+    }
+    throw new Error(`ecom ${args[0]} failed: ${detail}`);
+  }
 }
 
 let kernel;
@@ -227,7 +234,65 @@ async function seed(setup_token) {
     email: creditEmail, password: "correct horse battery", first_name: "Ada", last_name: "Credit",
   });
   await admin("POST", `/customers/${credit.customer_id}/store_credits`, { amount: "100.00", memo: "Welcome" });
-  return { key, creditEmail };
+  const b2b = await seedB2b(admin, key);
+  return { key, creditEmail, ...b2b };
+}
+
+function sql(statement) {
+  const run = spawnSync("sqlite3", [`${dir}/ecom.sqlite`, `PRAGMA busy_timeout=5000; ${statement}`], { encoding: "utf8" });
+  if (run.status !== 0) throw new Error(`sqlite3 failed: ${run.stderr || run.stdout}`);
+  return run.stdout.trim();
+}
+
+function uid(id) {
+  return `x'${id.replaceAll("-", "")}'`;
+}
+
+async function seedB2b(admin, shopKey) {
+  const storeId = process.env.E2E_STORE_ID;
+  const now = "datetime('now')";
+  const channel = randomUUID();
+  const loginChannel = randomUUID();
+  sql(`INSERT INTO channels (id, store_id, name, code, kind, active, is_default, settings, created_at, updated_at)
+       VALUES (${uid(channel)}, ${uid(storeId)}, 'Wholesale', 'wholesale', 'trade', 1, 0, '{"storefront_access":"prices_hidden"}', ${now}, ${now})`);
+  sql(`INSERT INTO channels (id, store_id, name, code, kind, active, is_default, settings, created_at, updated_at)
+       VALUES (${uid(loginChannel)}, ${uid(storeId)}, 'Gate', 'gate', 'trade', 1, 0, '{"storefront_access":"login_required"}', ${now}, ${now})`);
+  const b2bKey = cli("api-keys", "create", "--name", "b2b", "--kind", "publishable", "--server-side", "--channel", "wholesale").match(/pk_\S+/)?.[0];
+  const loginKey = cli("api-keys", "create", "--name", "gate", "--kind", "publishable", "--server-side", "--channel", "gate").match(/pk_\S+/)?.[0];
+  if (!b2bKey || !loginKey) throw new Error("ecom api-keys create printed no B2B key");
+
+  const product = await admin("POST", "/products", { name: "Trade Lamp", sku: "TRADE-1", price: { amount: "12.00" }, stock: 500 });
+  await admin("POST", `/products/${product.id}/activate`, {});
+  sql(`INSERT INTO product_publications (id, store_id, product_id, channel_id, created_at, updated_at)
+       VALUES (${uid(randomUUID())}, ${uid(storeId)}, ${uid(product.id)}, ${uid(channel)}, ${now}, ${now})`);
+  sql(`INSERT INTO product_publications (id, store_id, product_id, channel_id, created_at, updated_at)
+       VALUES (${uid(randomUUID())}, ${uid(storeId)}, ${uid(product.id)}, ${uid(loginChannel)}, ${now}, ${now})`);
+
+  const company = await admin("POST", "/companies", { name: "Acme", po_number_required: true });
+  const buyerEmail = "buyer@example.com";
+  const buyer = await api("POST", "/store/auth/register", { "x-ecom-api-key": shopKey }, {
+    email: buyerEmail, password: "correct horse battery", first_name: "Ada", last_name: "Buyer",
+  });
+  await admin("POST", `/companies/${company.id}/members`, { customer_id: buyer.customer_id, role: "buyer" });
+
+  const catalog = randomUUID();
+  const list = randomUUID();
+  sql(`INSERT INTO catalogs (id, store_id, name, status, minimum_order_quantity, products_count, created_at, updated_at)
+       VALUES (${uid(catalog)}, ${uid(storeId)}, 'Trade', 'active', 6, 1, ${now}, ${now})`);
+  sql(`INSERT INTO catalog_products (id, store_id, catalog_id, product_id, created_at, updated_at)
+       VALUES (${uid(randomUUID())}, ${uid(storeId)}, ${uid(catalog)}, ${uid(product.id)}, ${now}, ${now})`);
+  sql(`INSERT INTO catalog_quantity_rules (id, store_id, catalog_id, variant_id, minimum_order_quantity, created_at, updated_at)
+       VALUES (${uid(randomUUID())}, ${uid(storeId)}, ${uid(catalog)}, ${uid(product.default_variant_id)}, 6, ${now}, ${now})`);
+  sql(`INSERT INTO catalog_assignments (id, store_id, catalog_id, audience_type, company_id, created_at, updated_at)
+       VALUES (${uid(randomUUID())}, ${uid(storeId)}, ${uid(catalog)}, 'company', ${uid(company.id)}, ${now}, ${now})`);
+  sql(`INSERT INTO price_lists (id, store_id, name, status, catalog_id, created_at, updated_at)
+       VALUES (${uid(list)}, ${uid(storeId)}, 'Trade list', 'active', ${uid(catalog)}, ${now}, ${now})`);
+  for (const [min, amount] of [[1, 90000], [10, 70000]]) {
+    sql(`INSERT INTO prices (id, store_id, variant_id, price_list_id, currency, amount, min_quantity, created_at, updated_at)
+         VALUES (${uid(randomUUID())}, ${uid(storeId)}, ${uid(product.default_variant_id)}, ${uid(list)}, 'USD', ${amount}, ${min}, ${now}, ${now})`);
+  }
+
+  return { b2bKey, loginKey, buyerEmail, companyId: company.id, tradeSlug: product.slug, tradeName: product.name };
 }
 
 let code = 1;
@@ -248,7 +313,7 @@ try {
   kernel = spawn(resolve(bin), ["server"], { cwd: dir, env });
   kernel.stdout.on("data", (chunk) => (log += chunk));
   kernel.stderr.on("data", (chunk) => (log += chunk));
-  const { key, creditEmail } = await seed(await setupToken());
+  const { key, creditEmail, b2bKey, loginKey, buyerEmail, companyId, tradeSlug, tradeName } = await seed(await setupToken());
   const args = process.argv.slice(2);
   tests = spawn("npm", ["run", "e2e", ...(args.length ? ["--", ...args] : [])], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
@@ -260,6 +325,13 @@ try {
       E2E_PORT: appPort,
       ECOM_API_URL: origin,
       ECOM_PUBLISHABLE_KEY: key,
+      ECOM_B2B_PUBLISHABLE_KEY: b2bKey,
+      ECOM_B2B_CHANNEL: "wholesale",
+      E2E_B2B_LOGIN_KEY: loginKey,
+      E2E_B2B_BUYER: buyerEmail,
+      E2E_B2B_COMPANY: companyId,
+      E2E_B2B_SLUG: tradeSlug,
+      E2E_B2B_NAME: tradeName,
       ECOM_IMAGE_ORIGIN: "",
       ECOM_TRUSTED_PROXY_HOPS: "1",
       ECOM_DEV_PAYMENT_ORIGIN: mockOrigin,

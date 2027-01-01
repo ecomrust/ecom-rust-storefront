@@ -66,6 +66,8 @@ export function OrderPlaced({ initial }: { initial: Order }) {
           <time dateTime={placedAt} suppressHydrationWarning>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(placedAt))}</time>
         </p>
         {order.email && <p className="text-label break-all text-muted">{order.email}</p>}
+        {order.company_id && <p data-testid="order-company">{order.company_id}</p>}
+        {order.po_number && <p data-testid="order-po">{order.po_number}</p>}
       </Card>
       <Card className="flex flex-col gap-4">
         <h2>{t.cart.summary}</h2>
