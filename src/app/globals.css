@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+:root {
+  --sf-background: #f7f6f3;
+  --sf-surface: #ffffff;
+  --sf-accent: #0f6b4c;
+  --sf-destructive: #b42318;
+  --sf-foreground: #1a1a1a;
+  --sf-muted: #5c6570;
+  --sf-border: #e2e0da;
+  --sf-success-surface: #e7f4ee;
+  --sf-success: #0f6b4c;
+}
+
+@theme {
+  --color-background: var(--sf-background);
+  --color-surface: var(--sf-surface);
+  --color-accent: var(--sf-accent);
+  --color-destructive: var(--sf-destructive);
+  --color-foreground: var(--sf-foreground);
+  --color-muted: var(--sf-muted);
+  --color-border: var(--sf-border);
+  --color-success-surface: var(--sf-success-surface);
+  --color-success: var(--sf-success);
+  --font-sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --text-label: 14px;
+  --text-label--line-height: 1.4;
+  --text-body: 16px;
+  --text-body--line-height: 1.5;
+  --text-heading: 20px;
+  --text-heading--line-height: 1.2;
+  --text-display: 28px;
+  --text-display--line-height: 1.2;
+  --container-content: 1280px;
+  --container-checkout: 640px;
+}
+
+@layer base {
+  body {
+    background: var(--sf-background);
+    color: var(--sf-foreground);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.5;
+    overflow-wrap: break-word;
+  }
+  h1 {
+    font-size: 28px;
+    line-height: 1.2;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  h2,
+  h3 {
+    font-size: 20px;
+    line-height: 1.2;
+    font-weight: 600;
+  }
+  :focus-visible {
+    outline: 2px solid var(--sf-accent);
+    outline-offset: 2px;
+  }
+  dialog::backdrop {
+    background: rgb(26 26 26 / 0.45);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+}
