@@ -19,6 +19,8 @@ const storefrontEnv = {
   ECOM_DEV_PAYMENT_ORIGIN: live ? (process.env.ECOM_DEV_PAYMENT_ORIGIN ?? "") : process.env.ECOM_API_URL!,
   ECOM_API_URL: process.env.ECOM_API_URL!,
   ECOM_PUBLISHABLE_KEY: process.env.ECOM_PUBLISHABLE_KEY!,
+  ECOM_B2B_PUBLISHABLE_KEY: process.env.ECOM_B2B_PUBLISHABLE_KEY ?? "",
+  ECOM_B2B_CHANNEL: process.env.ECOM_B2B_CHANNEL ?? "",
   ECOM_IMAGE_ORIGIN: live ? (process.env.ECOM_IMAGE_ORIGIN ?? "") : "",
   ECOM_COOKIE_SECRET: randomBytes(32).toString("hex"),
   ECOM_TRUSTED_PROXY_HOPS: live ? (process.env.ECOM_TRUSTED_PROXY_HOPS ?? "") : "1",

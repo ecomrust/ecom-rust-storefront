@@ -7,6 +7,8 @@ const origin = z.url({ protocol: /^https?$/ }).transform((value) => new URL(valu
 const schema = z.object({
   ECOM_API_URL: origin,
   ECOM_PUBLISHABLE_KEY: z.string().min(1),
+  ECOM_B2B_PUBLISHABLE_KEY: z.string().min(1).optional(),
+  ECOM_B2B_CHANNEL: z.string().min(1).optional(),
   ECOM_COOKIE_SECRET: z.string().min(32).optional(),
   ECOM_IMAGE_ORIGIN: origin.optional(),
   SITE_URL: origin.optional(),
@@ -21,6 +23,8 @@ const schema = z.object({
 export interface Config {
   apiUrl: string;
   apiKey: string;
+  b2bApiKey?: string;
+  b2bChannel: string;
   cookieSecret: string;
   imageOrigins: string[];
   trustedProxyHops: number;
@@ -47,6 +51,8 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
   return {
     apiUrl: config.ECOM_API_URL,
     apiKey: config.ECOM_PUBLISHABLE_KEY,
+    b2bApiKey: config.ECOM_B2B_PUBLISHABLE_KEY,
+    b2bChannel: config.ECOM_B2B_CHANNEL ?? "wholesale",
     cookieSecret,
     trustedProxyHops: config.ECOM_TRUSTED_PROXY_HOPS,
     siteUrl: config.SITE_URL,

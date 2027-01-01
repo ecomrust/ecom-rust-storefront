@@ -4,14 +4,14 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { StoreApiError, type Cart, type Order, type PaymentSession, type PickupLocation } from "@ecom/sdk";
 import { defaultRegion, prefix } from "@/i18n/routing";
-import { storeClient } from "@/lib/api/client";
-import { readCart, readPayment, readPlaced, recordPlaced, writePayment, type CartCookie } from "@/lib/api/cookies";
+import { clientFor, storeClient, type Surface } from "@/lib/api/client";
+import { readPayment, readPlaced, recordPlaced, writePayment, type CartCookie } from "@/lib/api/cookies";
 import { fail, run } from "@/lib/api/errors";
 import { attachCart } from "@/lib/api/session";
 import { isHosted, offeredMethods, openRequirements, paymentRedirect, paymentState } from "@/lib/checkout/requirements";
 import { getConfig } from "@/lib/config";
 import { cleanAddress, digitalOnly, emailValid, sectionValid, unsavedSections } from "@/lib/checkout/input";
-import { purchaseToken, toClientCart, withoutDownloads } from "@/lib/data/cart";
+import { cartSurface, heldCart, purchaseToken, toClientCart, withoutDownloads } from "@/lib/data/cart";
 import { UUID } from "@/lib/utils/ids";
 import { amountDueBeforePayment, toMinor } from "@/lib/utils/money";
 import type { ActionResult } from "@/types/action";
@@ -39,15 +39,19 @@ const patchSchema = z.strictObject({
   shipping_address_id: id.optional(),
   preferred_stock_location_id: id.nullable().optional(),
   delivery_method_id: id.optional(),
+  po_number: z.string().trim().max(64).optional(),
 }).refine((patch) => !(patch.shipping_address && patch.shipping_address_id))
   .refine((patch) => !patch.delivery_method_id || Boolean(patch.preferred_stock_location_id));
 
 export type CheckoutPatch = z.input<typeof patchSchema>;
 
 async function ownCart(cartId: string): Promise<CartCookie | undefined> {
-  const cart = await readCart();
-  return cart && cart.id === cartId ? cart : undefined;
+  return heldCart(cartId);
 }
+
+const surfaceOf = (cartId: string) => cartSurface(cartId);
+
+const apiOf = (surface: Surface = "shop") => (surface === "b2b" ? clientFor("b2b") : storeClient());
 
 /** Drops the pages the browser cached, so going Back shows the cart as it is now. */
 const revalidate = () => revalidatePath("/[country]/[locale]", "layout");
@@ -65,7 +69,7 @@ export async function saveCheckout(cartId: string, patch: CheckoutPatch): Promis
     if (!id.safeParse(cartId).success || !input.success) return fail("validation_error");
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    const api = storeClient();
+    const api = apiOf(await surfaceOf(cart.id));
     return cartAction(async () => {
       if (input.data.shipping_address_id && !(await api.getCart(cart)).customer_id) await attachCart(api, cart);
       return api.updateCart(cart, input.data);
@@ -81,7 +85,7 @@ export async function loadPickupLocations(cartId: string): Promise<ActionResult<
     if (!id.safeParse(cartId).success) return fail("validation_error");
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    const api = storeClient();
+    const api = apiOf(await surfaceOf(cart.id));
     const methods = (await api.listDeliveryMethods("pickup")).data.filter((m) => m.fulfillment_type === "pickup");
     const found = await Promise.all(methods.map(async (m) => ({ method: m.id, locations: (await api.listPickupLocations(m.id, cart)).data })));
     const options = new Map<string, PickupOption>();
@@ -104,7 +108,7 @@ export async function saveDelivery(cartId: string, fulfillments: z.input<typeof 
     if (!id.safeParse(cartId).success || !input.success) return fail("validation_error");
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    const api = storeClient();
+    const api = apiOf(await surfaceOf(cart.id));
     return cartAction(async () => {
       let saved: Cart | undefined;
       for (const choice of input.data) saved = await api.selectDeliveryRate(cart, choice.id, choice.selected_delivery_rate_id);
@@ -123,7 +127,7 @@ async function changeCode(cartId: string, code: string, apply: boolean): Promise
     if (!input.success) return fail(apply ? "coupon_code_not_found" : "validation_error");
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    const api = storeClient();
+    const api = apiOf(await surfaceOf(cart.id));
     return cartAction(() => (apply ? api.applyDiscountCode(cart, input.data) : api.removeDiscountCode(cart, input.data)));
   });
 }
@@ -141,7 +145,7 @@ async function changeStoreCredit(cartId: string, apply: boolean): Promise<Action
     if (!id.safeParse(cartId).success) return fail("validation_error");
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    const api = storeClient();
+    const api = apiOf(await surfaceOf(cart.id));
     return cartAction(() => (apply ? api.applyStoreCredit(cart) : api.removeStoreCredit(cart)));
   });
 }
@@ -158,7 +162,7 @@ export async function reloadCheckout(cartId: string): Promise<ActionResult<Cart>
   return run(async () => {
     const cart = await ownCart(cartId);
     if (!cart) return fail("cart_mismatch");
-    return cartAction(() => storeClient().getCart(cart));
+    return cartAction(async () => apiOf(await surfaceOf(cart.id)).getCart(cart));
   });
 }
 
@@ -191,7 +195,7 @@ export type Placed = { orderId: string } | { redirectUrl: string };
 const confirmPath = (cartId: string) => `${prefix(defaultRegion())}/confirm-payment/${cartId}`;
 
 async function record(cookie: CartCookie, orderId: string) {
-  await recordPlaced({ cart_id: cookie.id, id: orderId, token: cookie.token, owner: cookie.owner });
+  await recordPlaced({ cart_id: cookie.id, id: orderId, token: cookie.token, owner: cookie.owner, surface: await surfaceOf(cookie.id) }, await surfaceOf(cookie.id));
   revalidate();
   return orderId;
 }
@@ -200,7 +204,7 @@ async function completeOnce(cookie: CartCookie, key: string, expectedTotal: stri
   // The kernel stores a 4xx under its key, so each retry of a busy completion needs a fresh one.
   for (let attempt = 0; ; attempt++) {
     try {
-      const { order } = await storeClient().completeCart(
+      const { order } = await apiOf((await surfaceOf(cookie.id))).completeCart(
         { ...cookie, idempotencyKey: `${key}:complete:${attempt}` },
         expectedTotal,
         expectedAmountDue,
@@ -219,9 +223,9 @@ async function completeOnce(cookie: CartCookie, key: string, expectedTotal: stri
 
 /** Whether the session this browser opened for the cart has already taken or started a payment. */
 async function paying(cookie: CartCookie, key: string): Promise<boolean> {
-  const stored = await readPayment();
+  const stored = await readPayment((await surfaceOf(cookie.id)));
   if (stored?.cart_id !== cookie.id) return false;
-  const api = storeClient();
+  const api = apiOf((await surfaceOf(cookie.id)));
   try {
     let session = await api.getPaymentSession(cookie, stored.session_id);
     // The shopper may have paid and come back with the browser's Back button.
@@ -237,7 +241,7 @@ async function paying(cookie: CartCookie, key: string): Promise<boolean> {
 
 async function openSession(cookie: CartCookie, methodId: string, expectedAmountDue: string, key: string): Promise<ActionResult<Placed>> {
   const { siteUrl, devPaymentOrigin } = getConfig();
-  const session = await storeClient().createPaymentSession(
+  const session = await apiOf((await surfaceOf(cookie.id))).createPaymentSession(
     { ...cookie, idempotencyKey: `${key}:session` },
     methodId,
     `${siteUrl}${confirmPath(cookie.id)}`,
@@ -245,12 +249,12 @@ async function openSession(cookie: CartCookie, methodId: string, expectedAmountD
   );
   if (toMinor(session.amount) !== toMinor(expectedAmountDue)) return fail("cart_changed");
   if (session.status === "processing" || session.status === "completed") {
-    await writePayment({ cart_id: cookie.id, session_id: session.id, key, owner: cookie.owner });
+    await writePayment({ cart_id: cookie.id, session_id: session.id, key, owner: cookie.owner }, (await surfaceOf(cookie.id)));
     return { ok: true, data: { redirectUrl: confirmPath(cookie.id) } };
   }
   const redirectUrl = session.status === "pending" ? paymentRedirect(session.client_data?.redirect_url, devPaymentOrigin) : undefined;
   if (!redirectUrl) return fail("payment_unavailable");
-  await writePayment({ cart_id: cookie.id, session_id: session.id, key, owner: cookie.owner });
+  await writePayment({ cart_id: cookie.id, session_id: session.id, key, owner: cookie.owner }, (await surfaceOf(cookie.id)));
   return { ok: true, data: { redirectUrl } };
 }
 
@@ -266,7 +270,7 @@ export async function placeOrder(input: z.input<typeof placement>): Promise<Acti
 
     const cookie = await ownCart(cartId);
     if (!cookie) return fail("cart_mismatch");
-    const api = storeClient();
+    const api = apiOf((await surfaceOf(cookie.id)));
     const cart = await api.getCart(cookie);
     const done = (orderId: string): ActionResult<Placed> => ({ ok: true, data: { orderId } });
 
@@ -339,11 +343,11 @@ export async function confirmPayment(input: z.input<typeof confirmation>): Promi
     if (placed) return result({ state: "placed", orderId: placed.id });
     const cookie = await ownCart(cartId);
     if (!cookie) return fail("cart_mismatch");
-    const cart = await storeClient().getCart(cookie);
+    const cart = await apiOf((await surfaceOf(cookie.id))).getCart(cookie);
     if (cart.completed_at && cart.order_id) return result({ state: "placed", orderId: await record(cookie, cart.order_id) });
     if (paymentState(cart.payments) === "unknown") return result({ state: "unknown" });
 
-    const stored = await readPayment();
+    const stored = await readPayment((await surfaceOf(cookie.id)));
     const kept = stored?.cart_id === cartId ? stored : undefined;
     const confirm = (id: string, data: Record<string, string>) =>
       confirmSession(cookie, id, data, retryKey ?? (kept?.session_id === id ? kept.key : id));
@@ -358,7 +362,7 @@ export async function confirmPayment(input: z.input<typeof confirmation>): Promi
 }
 
 async function confirmSession(cookie: CartCookie, sessionId: string, clientData: Record<string, string>, key: string): Promise<Confirmation> {
-  const api = storeClient();
+  const api = apiOf((await surfaceOf(cookie.id)));
   let session: PaymentSession;
   try {
     // Each check asks the provider anew; a replayed answer would hide a later settlement.
@@ -406,7 +410,7 @@ export async function cancelOrder(orderId: string): Promise<ActionResult<Order>>
     if (!id.safeParse(orderId).success) return fail("validation_error");
     const purchase = await purchaseToken(orderId);
     if (!purchase) return fail("not_found");
-    const order = await storeClient().cancelOrder(orderId, purchase.token, undefined, purchase.owner);
+    const order = await apiOf(purchase.surface ?? "shop").cancelOrder(orderId, purchase.token, undefined, purchase.owner);
     revalidate();
     return { ok: true, data: withoutDownloads(order) };
   });

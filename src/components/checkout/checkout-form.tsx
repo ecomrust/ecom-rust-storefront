@@ -101,6 +101,7 @@ export function CheckoutForm({
   country,
   account,
   pickupOffered = false,
+  productBase,
 }: {
   account?: CheckoutAccount;
   pickupOffered?: boolean;
@@ -109,6 +110,7 @@ export function CheckoutForm({
   paymentMethods?: PaymentMethod[];
   paymentError?: "failed" | "returned";
   country: string;
+  productBase?: string;
 }) {
   const { base, locale, t } = useStore();
   const router = useRouter();
@@ -145,6 +147,7 @@ export function CheckoutForm({
   const [failures, setFailuresState] = useState<Partial<Record<SavedSection, Failure>>>({});
   // Saves read these refs so edits made while one is pending are picked up next.
   const cartRef = useRef(initial);
+  const poDraft = useRef<string | undefined>(undefined);
   const valuesRef = useRef(values);
   const failuresRef = useRef(failures);
   const queue = useRef<Promise<void>>(Promise.resolve());
@@ -152,6 +155,8 @@ export function CheckoutForm({
   const busy = useRef(false);
 
   const setCart = (next: Cart, chosen = valuesRef.current.delivery) => {
+    // A later cart refresh must not drop a purchase-order number that has not been saved yet.
+    if (poDraft.current !== undefined && next.po_number !== poDraft.current) next = { ...next, po_number: poDraft.current };
     cartRef.current = next;
     setCartState(next);
     setStale(false);
@@ -378,6 +383,13 @@ export function CheckoutForm({
     };
 
     if (Object.keys(failuresRef.current).length) await refresh();
+    if (cartRef.current.po_number_required) {
+      const po = poDraft.current ?? cartRef.current.po_number ?? "";
+      const saved = await attempt(saveCheckout(cartRef.current.id, { po_number: po }));
+      if (!saved.ok) return stop(saved.error);
+      if ((saved.data.po_number ?? "") === po.trim()) poDraft.current = undefined;
+      setCart(saved.data);
+    }
     await flush(true);
     // An edit that landed just after the flush settled still needs saving.
     while (unsavedSections(cartRef.current, valuesRef.current).some((s) => !failuresRef.current[s] && sectionValid(s, valuesRef.current))) {
@@ -483,6 +495,25 @@ export function CheckoutForm({
                   }}
                 />
               </div>
+            )}
+            {cart.po_number_required && (
+              <Field
+                id="po_number"
+                label={t.checkout.poNumber}
+                maxLength={64}
+                value={cart.po_number ?? ""}
+                onChange={(e) => {
+                  poDraft.current = e.target.value;
+                  setCart({ ...cartRef.current, po_number: e.target.value });
+                }}
+                onBlur={() =>
+                  void saveCheckout(cart.id, { po_number: poDraft.current ?? cartRef.current.po_number ?? "" }).then((result) => {
+                    if (!result.ok) return;
+                    if ((result.data.po_number ?? "") === (poDraft.current ?? "").trim()) poDraft.current = undefined;
+                    setCart(result.data);
+                  })
+                }
+              />
             )}
           </Section>
           {digital && (
@@ -730,7 +761,7 @@ export function CheckoutForm({
 
       <aside aria-label={t.cart.summary} className="flex min-w-0 flex-col gap-4 rounded-lg border border-border bg-surface p-4 max-md:order-first">
         <h2>{t.cart.summary}</h2>
-        <OrderLines lines={cart.items} currency={cart.currency} locale={locale} base={base} />
+        <OrderLines lines={cart.items} currency={cart.currency} locale={locale} base={base} productBase={productBase} />
         <DiscountCodes cart={cart} write={changeCode} disabled={unknown || placing || state === "processing"} />
         {account && isZero(cart.gift_card_total || "0") && !cart.discount_codes.some((c) => c.kind === "gift_card") && (account.storeCredit === undefined || !isZero(account.storeCredit) || !isZero(cart.store_credit_total || "0")) && (
           <StoreCreditToggle

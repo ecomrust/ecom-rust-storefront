@@ -64,6 +64,13 @@ export interface ProductDetail extends Product {
   media: Media[];
 }
 
+export interface ProductFilters {
+  filters: { type: string; min?: Money; max?: Money }[];
+  sort_options: string[];
+  default_sort: string;
+  total_count?: number;
+}
+
 export interface Category {
   id: string;
   name: string;
@@ -216,6 +223,10 @@ export interface Cart extends Totals {
   preferred_stock_location_id?: string | null;
   shipping_address: (Address & { id: string }) | null;
   customer_id: string | null;
+  company_id?: string | null;
+  channel_id?: string | null;
+  po_number?: string | null;
+  po_number_required?: boolean;
   current_step: string;
   completed_steps: string[];
   completed_at: string | null;
@@ -239,6 +250,7 @@ export interface CartUpdate {
   delivery_method_id?: string;
   /** The pickup location; null returns the cart to shipping. */
   preferred_stock_location_id?: string | null;
+  po_number?: string | null;
 }
 
 export interface DeliveryMethod {
@@ -283,6 +295,9 @@ export interface Order extends Totals {
   payment_status: string;
   fulfillment_status: string;
   cart_id: string | null;
+  company_id?: string | null;
+  channel_id?: string | null;
+  po_number?: string | null;
   email: string | null;
   total_quantity: number;
   completed_at: string | null;

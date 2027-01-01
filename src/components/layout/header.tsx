@@ -10,7 +10,7 @@ import { useCart } from "@/contexts/cart";
 import { useStore } from "@/contexts/store";
 import { categoryPath } from "@/lib/utils/paths";
 
-export function Header({ name, categories, signedIn }: { name: string; categories: Category[]; signedIn: boolean }) {
+export function Header({ name, categories, signedIn, b2b }: { name: string; categories: Category[]; signedIn: boolean; b2b?: boolean }) {
   const { base, t } = useStore();
   const { cart, setDrawerOpen } = useCart();
   const pathname = usePathname();
@@ -20,6 +20,7 @@ export function Header({ name, categories, signedIn }: { name: string; categorie
     { href: base, label: t.nav.home },
     { href: `${base}/products`, label: t.nav.products },
     ...categories.map((c) => ({ href: `${base}${categoryPath(c.permalink)}`, label: c.name })),
+    ...(b2b ? [{ href: `${base}/b2b`, label: t.nav.b2b }] : []),
   ];
   const account = { href: `${base}/account`, label: signedIn ? t.nav.account : t.nav.signIn };
   const nav = (items: typeof links, onClick?: () => void) =>

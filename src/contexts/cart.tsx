@@ -10,6 +10,7 @@ import type { ActionError, ActionResult } from "@/types/action";
 
 interface CartValue {
   cart: Cart | null;
+  surface: "shop" | "b2b";
   pending: string | null;
   error: (ActionError & { source: string }) | null;
   drawerOpen: boolean;
@@ -26,7 +27,7 @@ const CartContext = createContext<CartValue | null>(null);
 
 export const networkError: ActionError = { code: "network_error", message: "", fields: {}, details: {} };
 
-export function CartProvider({ initial, children }: { initial: Cart | null; children: ReactNode }) {
+export function CartProvider({ initial, children, surface = "shop" }: { initial: Cart | null; children: ReactNode; surface?: "shop" | "b2b" }) {
   const router = useRouter();
   const [cart, setCart] = useState(initial);
   const [seen, setSeen] = useState(initial);
@@ -63,6 +64,7 @@ export function CartProvider({ initial, children }: { initial: Cart | null; chil
 
   const value: CartValue = {
     cart,
+    surface,
     pending,
     error,
     drawerOpen,
@@ -94,13 +96,13 @@ export function CartProvider({ initial, children }: { initial: Cart | null; chil
       setDrawerOpen(open);
       if (open) {
         queue.current = queue.current.then(async () => {
-          const result = await reloadCart().catch(() => undefined);
+          const result = await reloadCart(surface).catch(() => undefined);
           if (result?.ok) setCart(result.data);
         });
       }
     },
     addItem: async (variantId, quantity) => {
-      if (await mutate(`add:${variantId}`, () => addToCart(variantId, quantity))) setDrawerOpen(true);
+      if (await mutate(`add:${variantId}`, () => addToCart(variantId, quantity, surface))) setDrawerOpen(true);
     },
     updateItem: async (itemId, quantity) => {
       if (cart) await mutate(itemId, () => updateCartItem(cart.id, itemId, quantity));

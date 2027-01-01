@@ -19,6 +19,7 @@ export interface PlacedCookie extends Owned {
   cart_id: string;
   id: string;
   token: string;
+  surface?: Surface;
 }
 
 export interface PaymentCookie extends Owned {
@@ -104,7 +105,12 @@ export function cookieIn<T>(jar: Jar, base: string): T | undefined {
 export const ACCESS = "ecom_access";
 export const REFRESH = "ecom_refresh";
 const ENDED = "ecom_ended";
-const PURCHASES = ["ecom_cart", "ecom_payment", "ecom_placed"];
+const PURCHASES = ["ecom_cart", "ecom_b2b_cart", "ecom_payment", "ecom_b2b_payment", "ecom_placed"];
+
+export type Surface = "shop" | "b2b";
+
+const cartName = (surface: Surface) => (surface === "b2b" ? "ecom_b2b_cart" : "ecom_cart");
+const paymentName = (surface: Surface) => (surface === "b2b" ? "ecom_b2b_payment" : "ecom_payment");
 
 export const refreshIn = (jar: Jar) => {
   const found = cookieIn<RefreshCookie>(jar, REFRESH);
@@ -123,7 +129,7 @@ export const clearedSession = (): CookieWrite[] => [ACCESS, REFRESH].map((base) 
 
 /** Remembers which checkout an ended session left, so that page can say why it closed. */
 export function endedSession(jar: Jar): CookieWrite[] {
-  const cart = cookieIn<CartCookie>(jar, "ecom_cart");
+  const cart = cookieIn<CartCookie>(jar, "ecom_cart") ?? cookieIn<CartCookie>(jar, "ecom_b2b_cart");
   return cart ? [...clearedSession(), cookie(ENDED, cart.id, 10 * 60)] : clearedSession();
 }
 
@@ -163,12 +169,14 @@ async function keep<T extends Owned>(entry: T): Promise<T> {
   return entry;
 }
 
-export const readCart = () => owned<CartCookie>("ecom_cart");
-export const writeCart = async ({ id, token, owner }: CartCookie) => write("ecom_cart", await keep({ id, token, owner }), 30 * DAY);
-export const clearCart = () => write("ecom_cart", null, 0);
+export const readCart = (surface: Surface = "shop") => owned<CartCookie>(cartName(surface));
+export const writeCart = async ({ id, token, owner }: CartCookie, surface: Surface = "shop") =>
+  write(cartName(surface), await keep({ id, token, owner }), 30 * DAY);
+export const clearCart = (surface: Surface = "shop") => write(cartName(surface), null, 0);
 
-export const readPayment = () => owned<PaymentCookie>("ecom_payment");
-export const writePayment = async (payment: PaymentCookie) => write("ecom_payment", await keep(payment), 30 * DAY);
+export const readPayment = (surface: Surface = "shop") => owned<PaymentCookie>(paymentName(surface));
+export const writePayment = async (payment: PaymentCookie, surface: Surface = "shop") =>
+  write(paymentName(surface), await keep(payment), 30 * DAY);
 
 export async function readPlaced(): Promise<PlacedCookie[]> {
   const jar = await cookies();
@@ -177,11 +185,11 @@ export async function readPlaced(): Promise<PlacedCookie[]> {
 }
 
 /** Keeps the purchasing session's token so the confirmation page survives a reload. */
-export async function recordPlaced(placed: PlacedCookie) {
+export async function recordPlaced(placed: PlacedCookie, surface: Surface = "shop") {
   await keep(placed);
   const others = (await readPlaced()).filter((entry) => entry.id !== placed.id);
-  await write("ecom_placed", [placed, ...others].slice(0, 5), 7 * DAY);
-  await clearCart();
+  await write("ecom_placed", [{ ...placed, surface }, ...others].slice(0, 5), 7 * DAY);
+  await clearCart(surface);
 }
 
 /** Ties a guest's purchases to the session that guest just started. */
@@ -192,11 +200,15 @@ export async function adoptGuestPurchases(owner: string) {
     return found && found.owner === undefined ? found : undefined;
   };
   const cart = guest<CartCookie>("ecom_cart");
+  const trade = guest<CartCookie>("ecom_b2b_cart");
   const payment = guest<PaymentCookie>("ecom_payment");
+  const tradePay = guest<PaymentCookie>("ecom_b2b_payment");
   const placed = (cookieIn<PlacedCookie[]>(jar, "ecom_placed") ?? []).filter((entry) => entry.owner === undefined);
   await writeCookies([
     cart ? cookie("ecom_cart", { ...cart, owner }, 30 * DAY) : cookie("ecom_cart", null, 0),
+    trade ? cookie("ecom_b2b_cart", { ...trade, owner }, 30 * DAY) : cookie("ecom_b2b_cart", null, 0),
     payment ? cookie("ecom_payment", { ...payment, owner }, 30 * DAY) : cookie("ecom_payment", null, 0),
+    tradePay ? cookie("ecom_b2b_payment", { ...tradePay, owner }, 30 * DAY) : cookie("ecom_b2b_payment", null, 0),
     placed.length ? cookie("ecom_placed", placed.map((entry) => ({ ...entry, owner })), 7 * DAY) : cookie("ecom_placed", null, 0),
   ]);
 }

@@ -6,6 +6,8 @@ export type * from "./types";
 export interface StoreClientOptions {
   baseUrl: string;
   apiKey: string;
+  /** Trade channel code sent as `X-Ecom-Channel` when the key is not bound. */
+  channel?: string;
   fetch?: typeof fetch;
   /** Resolves the shopper's address for each call, so one shared client can serve every request. */
   buyerIp?: () => Promise<string | undefined>;
@@ -28,6 +30,11 @@ export interface ProductQuery {
   search?: string;
   categoryId?: string;
   cursor?: string;
+  companyId?: string;
+  priceGte?: string;
+  priceLte?: string;
+  /** Send the signed-in customer's token so catalog prices follow membership. */
+  customer?: boolean;
 }
 
 export class StoreApiError extends Error {
@@ -61,6 +68,7 @@ const seg = encodeURIComponent;
 export class StoreClient {
   readonly #base: string;
   readonly #apiKey: string;
+  readonly #channel?: string;
   readonly #fetch: typeof fetch;
   readonly #buyerIp: StoreClientOptions["buyerIp"];
   readonly #accessToken: StoreClientOptions["accessToken"];
@@ -71,6 +79,7 @@ export class StoreClient {
   constructor(options: StoreClientOptions) {
     this.#base = `${options.baseUrl.replace(/\/+$/, "")}/api/v1/store`;
     this.#apiKey = options.apiKey;
+    this.#channel = options.channel;
     this.#fetch = options.fetch ?? fetch;
     this.#buyerIp = options.buyerIp;
     this.#accessToken = options.accessToken;
@@ -101,6 +110,7 @@ export class StoreClient {
       if (value) url.searchParams.set(key, value);
     }
     const headers: Record<string, string> = { accept: "application/json", "x-ecom-api-key": this.#apiKey };
+    if (this.#channel) headers["x-ecom-channel"] = this.#channel;
     const buyerIp = call.buyerIp ?? (await this.#buyerIp?.());
     if (buyerIp) headers["x-ecom-buyer-ip"] = buyerIp;
     if (bearer) headers.authorization = `Bearer ${bearer}`;
@@ -160,11 +170,29 @@ export class StoreClient {
       query: {
         "filter[search][contains]": q.search,
         "filter[category_id][in]": q.categoryId,
+        "filter[price][gte]": q.priceGte,
+        "filter[price][lte]": q.priceLte,
+        company_id: q.companyId,
         cursor: q.cursor,
       },
+      customer: q.customer,
     });
 
-  getProduct = (idOrSlug: string) => this.request<T.ProductDetail>("GET", `/products/${seg(idOrSlug)}`);
+  getProduct = (idOrSlug: string, q: Pick<ProductQuery, "companyId" | "customer"> = {}) =>
+    this.request<T.ProductDetail>("GET", `/products/${seg(idOrSlug)}`, {
+      query: { company_id: q.companyId },
+      customer: q.customer,
+    });
+
+  listProductFilters = (q: ProductQuery = {}) =>
+    this.request<T.ProductFilters>("GET", "/products/filters", {
+      query: {
+        "filter[search][contains]": q.search,
+        "filter[category_id][in]": q.categoryId,
+        company_id: q.companyId,
+      },
+      customer: q.customer,
+    });
 
   listCategories = () => this.request<T.List<T.Category>>("GET", "/categories");
 
@@ -183,7 +211,10 @@ export class StoreClient {
       owner: auth.owner,
     });
 
-  createCart = (idempotencyKey?: string) => this.request<T.CreatedCart>("POST", "/carts", { body: {}, idempotencyKey });
+  createCart = (body: { company_id?: string; po_number?: string } = {}, idempotencyKey?: string, customer = false) =>
+    this.request<T.CreatedCart>("POST", "/carts", { body, idempotencyKey, customer: customer || Boolean(body.company_id) });
+
+  listCarts = () => this.request<T.List<T.Cart>>("GET", "/carts", { customer: true });
 
   getCart = (auth: CartAuth) => this.#cart<T.Cart>("GET", auth);
 

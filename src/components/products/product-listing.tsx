@@ -14,10 +14,13 @@ interface Props {
   locale: string;
   t: Messages;
   empty: readonly string[];
+  hidden?: boolean;
+  pathFor?: (slug: string) => string;
+  priceFilter?: boolean;
   children?: ReactNode;
 }
 
-export function ProductListing({ title, page, params, path, base, locale, t, empty, children }: Props) {
+export function ProductListing({ title, page, params, path, base, locale, t, empty, hidden, pathFor, priceFilter, children }: Props) {
   const next = page.meta.next_cursor;
   return (
     <div className="flex flex-col gap-6">
@@ -34,8 +37,16 @@ export function ProductListing({ title, page, params, path, base, locale, t, emp
         </div>
         <Button type="submit">{t.listing.submit}</Button>
       </form>
+      {priceFilter && !hidden && (
+        <form action={path} className="flex max-w-xl flex-wrap items-end gap-2">
+          {params.q && <input type="hidden" name="q" value={params.q} />}
+          <Field id="price_min" name="price_min" label={t.b2b.priceMin} defaultValue={params.priceMin} />
+          <Field id="price_max" name="price_max" label={t.b2b.priceMax} defaultValue={params.priceMax} />
+          <Button type="submit">{t.b2b.applyPrice}</Button>
+        </form>
+      )}
       {page.data.length ? (
-        <ProductGrid products={page.data} base={base} locale={locale} t={t} />
+        <ProductGrid products={page.data} base={base} locale={locale} t={t} hidden={hidden} pathFor={pathFor} />
       ) : params.q ? (
         <EmptyState copy={t.empty.search} action={<ButtonLink href={path}>{t.listing.clear}</ButtonLink>} />
       ) : (
