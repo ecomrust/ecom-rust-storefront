@@ -10,6 +10,7 @@ import type { ActionError, ActionResult } from "@/types/action";
 
 interface CartValue {
   cart: Cart | null;
+  surface: "shop" | "b2b";
   pending: string | null;
   error: (ActionError & { source: string }) | null;
   drawerOpen: boolean;
@@ -63,6 +64,7 @@ export function CartProvider({ initial, children, surface = "shop" }: { initial:
 
   const value: CartValue = {
     cart,
+    surface,
     pending,
     error,
     drawerOpen,

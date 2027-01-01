@@ -88,7 +88,7 @@ export default async function Checkout({ params, searchParams }: {
         </Link>
         <h1>{t.checkout.title}</h1>
       </div>
-      <CheckoutForm initial={cart} paymentMethods={payments} paymentError={paymentError} country={country} account={account} pickupOffered={pickup} />
+      <CheckoutForm initial={cart} paymentMethods={payments} paymentError={paymentError} country={country} account={account} pickupOffered={pickup} productBase={surface === "b2b" ? `${base}/b2b/products` : undefined} />
     </div>
   );
 }

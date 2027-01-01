@@ -66,7 +66,7 @@ export function ProductDetails({
               <thead>
                 <tr>
                   <th className="py-1">{t.product.quantity}</th>
-                  <th className="py-1">{t.listing.title}</th>
+                  <th className="py-1">{t.product.price}</th>
                 </tr>
               </thead>
               <tbody>
@@ -147,7 +147,7 @@ export function ProductDetails({
             </a>
           ) : (
             <>
-              <QuantityPicker value={quantity} onChange={setQuantity} disabled={!available} />
+              <QuantityPicker value={quantity} onChange={setQuantity} disabled={!available} min={minimum} />
               <Button
                 variant="primary"
                 className="w-full sm:w-auto sm:min-w-48"

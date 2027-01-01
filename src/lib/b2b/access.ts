@@ -73,22 +73,27 @@ export async function quoteBreaks(variantId: string, companyId?: string) {
   const rows: { min_quantity: number; amount: string; currency: string }[] = [];
   let minimum = 1;
   let line: string | undefined;
-  for (let quantity = 1; quantity <= 12; quantity++) {
-    try {
-      const cart: Cart = line
-        ? await api.updateItem(auth, line, quantity)
-        : await api.addItem(auth, variantId, quantity);
-      line = cart.items[0]?.id;
-      const price = cart.items[0]?.price;
-      const currency = cart.currency;
-      if (!price) continue;
-      if (!rows.length) minimum = quantity;
-      if (!rows.length || rows.at(-1)!.amount !== price) rows.push({ min_quantity: quantity, amount: price, currency });
-    } catch (error) {
-      if (error instanceof StoreApiError && error.code === "quantity_below_catalog_rule") continue;
-      if (error instanceof StoreApiError && (error.code === "not_orderable" || error.status === 404)) break;
-      throw error;
+  try {
+    for (let quantity = 1; quantity <= 12; quantity++) {
+      try {
+        const cart: Cart = line
+          ? await api.updateItem(auth, line, quantity)
+          : await api.addItem(auth, variantId, quantity);
+        line = cart.items[0]?.id;
+        const price = cart.items[0]?.price;
+        const currency = cart.currency;
+        if (!price) continue;
+        if (!rows.length) minimum = quantity;
+        if (!rows.length || rows.at(-1)!.amount !== price) rows.push({ min_quantity: quantity, amount: price, currency });
+      } catch (error) {
+        if (error instanceof StoreApiError && error.code === "quantity_below_catalog_rule") continue;
+        if (error instanceof StoreApiError && (error.code === "not_orderable" || error.status === 404)) break;
+        throw error;
+      }
     }
+  } finally {
+    // The throwaway cart is not the buyer's cart. Quantity 0 removes the line and releases the hold.
+    if (line) await api.updateItem(auth, line, 0);
   }
   return { minimum, breaks: rows };
 }

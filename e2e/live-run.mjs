@@ -292,7 +292,7 @@ async function seedB2b(admin, shopKey) {
          VALUES (${uid(randomUUID())}, ${uid(storeId)}, ${uid(product.default_variant_id)}, ${uid(list)}, 'USD', ${amount}, ${min}, ${now}, ${now})`);
   }
 
-  return { b2bKey, loginKey, buyerEmail, companyId: company.id, tradeSlug: product.slug, tradeName: product.name };
+  return { b2bKey, loginKey, buyerEmail, companyId: company.id, tradeSlug: product.slug, tradeName: product.name, tradeVariant: product.default_variant_id };
 }
 
 let code = 1;
@@ -313,7 +313,7 @@ try {
   kernel = spawn(resolve(bin), ["server"], { cwd: dir, env });
   kernel.stdout.on("data", (chunk) => (log += chunk));
   kernel.stderr.on("data", (chunk) => (log += chunk));
-  const { key, creditEmail, b2bKey, loginKey, buyerEmail, companyId, tradeSlug, tradeName } = await seed(await setupToken());
+  const { key, creditEmail, b2bKey, loginKey, buyerEmail, companyId, tradeSlug, tradeName, tradeVariant } = await seed(await setupToken());
   const args = process.argv.slice(2);
   tests = spawn("npm", ["run", "e2e", ...(args.length ? ["--", ...args] : [])], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
@@ -332,6 +332,8 @@ try {
       E2E_B2B_COMPANY: companyId,
       E2E_B2B_SLUG: tradeSlug,
       E2E_B2B_NAME: tradeName,
+      E2E_B2B_VARIANT: tradeVariant,
+      E2E_DB: join(dir, "ecom.sqlite"),
       ECOM_IMAGE_ORIGIN: "",
       ECOM_TRUSTED_PROXY_HOPS: "1",
       ECOM_DEV_PAYMENT_ORIGIN: mockOrigin,

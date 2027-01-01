@@ -16,5 +16,5 @@ export default async function OrderPlacedPage({ params }: { params: Promise<Regi
   const purchase = await purchaseToken(id);
   if (!purchase) notFound();
   const order = await purchaseOrNotFound(clientFor(purchase.surface).getOrder(id, purchase.token, purchase.owner));
-  return <OrderPlaced initial={withoutDownloads(order)} />;
+  return <OrderPlaced initial={withoutDownloads(order)} continueHref={purchase.surface === "b2b" ? `${base}/b2b` : `${base}/products`} productBase={purchase.surface === "b2b" ? `${base}/b2b/products` : undefined} />;
 }

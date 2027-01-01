@@ -61,6 +61,7 @@ export const en = {
     showImage: (n: number) => `Show image ${n}`,
     inclTax: "Incl. tax",
     quantity: "Quantity",
+    price: "Price",
     signInPrice: "Sign in for pricing",
     breaks: "Quantity breaks",
     minimum: (n: number) => `Minimum quantity ${n}`,

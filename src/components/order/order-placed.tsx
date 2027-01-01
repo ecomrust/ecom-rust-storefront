@@ -15,7 +15,7 @@ import { PickupLocationText } from "./pickup-location";
 import { paymentLabel } from "./payment-label";
 import { OrderTotals } from "./totals";
 
-export function OrderPlaced({ initial }: { initial: Order }) {
+export function OrderPlaced({ initial, continueHref, productBase }: { initial: Order; continueHref: string; productBase?: string }) {
   const { base, locale, t } = useStore();
   const [order, setOrder] = useState(initial);
   const [confirming, setConfirming] = useState(false);
@@ -71,7 +71,7 @@ export function OrderPlaced({ initial }: { initial: Order }) {
       </Card>
       <Card className="flex flex-col gap-4">
         <h2>{t.cart.summary}</h2>
-        <OrderLines lines={order.items} currency={order.currency} locale={locale} base={base} />
+        <OrderLines lines={order.items} currency={order.currency} locale={locale} base={base} productBase={productBase} />
         <OrderTotals totals={order} locale={locale} t={t} />
       </Card>
       {!canceled && order.fulfillments?.some((f) => f.fulfillment_type === "digital") && (
@@ -103,7 +103,7 @@ export function OrderPlaced({ initial }: { initial: Order }) {
         </Card>
       )}
       <div className="flex flex-col gap-2 sm:flex-row sm:justify-between">
-        <ButtonLink href={`${base}/products`}>{t.order.continue}</ButtonLink>
+        <ButtonLink href={continueHref}>{t.order.continue}</ButtonLink>
         {cancellable && (
           <Button variant="destructive" onClick={() => setConfirming(true)}>
             {t.order.cancel}
