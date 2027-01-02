@@ -14,9 +14,11 @@ import { QuantityPicker } from "./quantity";
 
 export function EmptyCart({ onNavigate }: { onNavigate?: () => void }) {
   const { base, t } = useStore();
+  const { surface } = useCart();
+  const browse = surface === "b2b" ? `${base}/b2b` : `${base}/products`;
   return (
     <div onClick={(event) => (event.target as HTMLElement).closest("a") && onNavigate?.()}>
-      <EmptyState copy={t.empty.cart} action={<ButtonLink href={`${base}/products`}>{t.home.browse}</ButtonLink>} />
+      <EmptyState copy={t.empty.cart} action={<ButtonLink href={browse}>{t.home.browse}</ButtonLink>} />
     </div>
   );
 }
@@ -42,15 +44,16 @@ export function CartLines({ cart, onNavigate }: { cart: Cart; onNavigate?: () =>
 
 function CartLine({ line, cart, onNavigate }: { line: Line; cart: Cart; onNavigate?: () => void }) {
   const { base, locale, t } = useStore();
-  const { pending, error, updateItem, removeItem } = useCart();
+  const { pending, error, updateItem, removeItem, surface } = useCart();
   const [confirming, setConfirming] = useState(false);
   const busy = pending === line.id;
   const money = (amount: string) => formatMoney(amount, cart.currency, locale);
+  const productHref = surface === "b2b" ? `${base}/b2b/products/${line.product_id}` : `${base}/products/${line.product_id}`;
   return (
     <li className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
       <div className="flex justify-between gap-4">
         <div className="flex min-w-0 flex-col">
-          <Link href={`${base}/products/${line.product_id}`} onClick={onNavigate} className="font-semibold break-words hover:underline">
+          <Link href={productHref} onClick={onNavigate} className="font-semibold break-words hover:underline">
             {line.name}
           </Link>
           {line.options_text && <p className="text-label text-muted">{line.options_text}</p>}

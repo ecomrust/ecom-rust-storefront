@@ -3,14 +3,16 @@ import { cache } from "react";
 import { connection } from "next/server";
 import { notFound } from "next/navigation";
 import { StoreApiError } from "@ecom/sdk";
-import { storeClient } from "@/lib/api/client";
+import { b2bClient, b2bEnabled, storeClient, type Surface } from "@/lib/api/client";
 import { listingQuery, type ListingParams } from "@/lib/utils/listing";
 
 // Deferring to request time lets `next build` run without a reachable API.
-async function api() {
+async function api(surface: Surface = "shop") {
   await connection();
-  return storeClient();
+  return surface === "b2b" ? b2bClient() : storeClient();
 }
+
+export { b2bEnabled };
 
 export async function orNotFound<T>(pending: Promise<T>): Promise<T> {
   try {
@@ -49,15 +51,26 @@ export const storeName = async () => (await optional(getStore, undefined))?.name
 
 export const taxInclusive = async () => Boolean((await optional(getStore, undefined))?.tax_inclusive);
 
-export const listCategories = cache(() => optional(async () => (await (await api()).listCategories()).data, []));
+export const listCategories = cache((surface: Surface = "shop") =>
+  optional(async () => (await (await api(surface)).listCategories()).data, []),
+);
 
-export const getProduct = cache(async (slug: string) => orNotFound((await api()).getProduct(slug)));
+export async function listProductFilters(params: ListingParams, categoryId?: string, surface: Surface = "shop", companyId?: string) {
+  const client = await api(surface);
+  return client.listProductFilters({ ...listingQuery(params, categoryId), companyId, customer: surface === "b2b" });
+}
 
-export const getCategory = cache(async (permalink: string) => orNotFound((await api()).getCategory(permalink)));
+export const getProduct = cache(async (slug: string, surface: Surface = "shop", companyId?: string) =>
+  orNotFound((await api(surface)).getProduct(slug, { companyId, customer: surface === "b2b" })),
+);
 
-export async function listProducts(params: ListingParams, categoryId?: string) {
-  const client = await api();
-  const query = listingQuery(params, categoryId);
+export const getCategory = cache(async (permalink: string, surface: Surface = "shop") =>
+  orNotFound((await api(surface)).getCategory(permalink)),
+);
+
+export async function listProducts(params: ListingParams, categoryId?: string, surface: Surface = "shop", companyId?: string) {
+  const client = await api(surface);
+  const query = { ...listingQuery(params, categoryId), companyId, customer: surface === "b2b" };
   try {
     return await client.listProducts(query);
   } catch (error) {
